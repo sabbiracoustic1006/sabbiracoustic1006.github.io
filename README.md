@@ -24,6 +24,8 @@ GitHub Pages serves this folder as it is.
 - New job or degree: copy one `<li class="row">` block in `index.html`.
 - New CV: replace `assets/cv/Sabbir_CV.pdf`. Keep the file name.
 - Date in the footer: search for "Last updated".
+- Paper picture: put the image in `assets/img_papers/` and set it in the `<div class="thumb">` of the paper.
+- Method diagram: the drawings under some papers are inline SVG. Change them in `tools/make_diagrams.py`, then run `python3 tools/make_diagrams.py publications/index.html`. Their colours are the `.dg-*` rules in `site.css`.
 
 ## See it on your Mac
 

@@ -23,6 +23,8 @@
   --sa-accent-strong: #0b5a54;
   --sa-accent-soft: #e2f0ed;
   --sa-on-accent: #ffffff;
+  --sa-warn: #b3261e;          /* risk, in the method diagrams */
+  --sa-warn-soft: #fbeae8;
 
   --sa-serif: "Newsreader", "Iowan Old Style", Georgia, serif;
   --sa-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -42,6 +44,8 @@
     --sa-accent-strong: #86e3d6;
     --sa-accent-soft: #12302c;
     --sa-on-accent: #05211d;
+    --sa-warn: #ff9c8f;
+    --sa-warn-soft: #3a1b18;
   }
 }
 
@@ -347,6 +351,49 @@ html.sa .paper h3 a:hover { color: var(--sa-accent); text-decoration: underline;
   letter-spacing: 0.04em;
   text-align: center;
 }
+
+/* Method diagrams (Publications page). Inline SVG, colours from the tokens. */
+.dg-defs { position: absolute; }
+.method {
+  grid-column: 1 / -1;
+  margin: 2px 0 0;
+  padding: 14px 18px 14px;
+  background: var(--sa-surface);
+  border: 1px solid var(--sa-line);
+  border-radius: 12px;
+}
+.method-label { margin: 0 0 8px; font: 500 0.72rem/1 var(--sa-mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--sa-accent-strong); }
+.method-scroll { overflow-x: auto; }
+.method svg { display: block; width: 100%; min-width: 700px; height: auto; font-family: var(--sa-sans); }
+.method figcaption { margin: 10px 0 0; font-size: 0.9rem; color: var(--sa-ink2); max-width: 46em; }
+.dg-t { fill: var(--sa-ink); font-size: 13px; font-weight: 600; }
+.dg-s { fill: var(--sa-ink2); font-size: 11.5px; }
+.dg-m { fill: var(--sa-muted); font-size: 11px; }
+.dg-cap { fill: var(--sa-muted); font: 500 10px var(--sa-mono); letter-spacing: 0.08em; }
+.dg-sub { font-size: 8.5px; }
+.dg-kt { fill: var(--sa-accent-strong); }
+.dg-bt { fill: var(--sa-warn); }
+.dg-box { fill: var(--sa-bg); stroke: var(--sa-muted); stroke-width: 1.1; }
+.dg-box-bad { stroke: var(--sa-warn); fill: var(--sa-warn-soft); }
+.dg-key { fill: var(--sa-accent-soft); stroke: var(--sa-accent); stroke-width: 1.5; }
+.dg-stack { opacity: 0.55; }
+.dg-panel { fill: none; stroke: var(--sa-line); stroke-width: 1.2; stroke-dasharray: 5 4; }
+.dg-panel-key { stroke: var(--sa-accent); opacity: 0.8; }
+.dg-line { fill: none; stroke-width: 1.4; }
+.dg-line.dg-ink { stroke: var(--sa-ink2); }
+.dg-line.dg-key { stroke: var(--sa-accent); }
+.dg-line.dg-bad { stroke: var(--sa-warn); }
+.dg-head.dg-ink { fill: var(--sa-ink2); }
+.dg-head.dg-key { fill: var(--sa-accent); }
+.dg-head.dg-bad { fill: var(--sa-warn); }
+.dg-cell { fill: var(--sa-muted); opacity: 0.55; }
+.dg-cell-key { fill: var(--sa-accent); opacity: 1; }
+.dg-bar, .dg-layer { fill: var(--sa-line); stroke: var(--sa-muted); stroke-width: 0.6; }
+.dg-bar-key, .dg-layer-key { fill: var(--sa-accent); stroke: var(--sa-accent); }
+.dg-chan-off { fill: var(--sa-warn-soft); stroke: var(--sa-warn); stroke-dasharray: 2 2; }
+.dg-anchor { fill: var(--sa-accent-soft); stroke: var(--sa-accent); stroke-width: 1.2; stroke-dasharray: 3 3; }
+.dg-dot { fill: var(--sa-ink2); }
+.dg-dot-key { fill: var(--sa-accent-strong); }
 
 .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 .card {
