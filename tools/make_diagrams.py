@@ -1,10 +1,9 @@
-"""Build method diagrams as inline SVG and put them into publications/index.html.
+"""Build method diagrams as inline SVG and put them into the Research and Projects pages.
 
 Mechanics only: boxes, arrows, small grids. All colours come from the site CSS variables,
 so the diagrams follow light and dark mode.
 """
 import re
-import sys
 
 W = 880
 
@@ -253,6 +252,107 @@ def dfrtsd():
                "Then the sign is located and classified.", p)
 
 
+# ================================================================ PROJECTS PAGE
+def chain(items, y, h, gap=26, x0=None):
+    """A left-to-right row of boxes with arrows. items = (width, title, lines, is_key)."""
+    total = sum(i[0] for i in items) + gap * (len(items) - 1)
+    x = (W - total) / 2 if x0 is None else x0
+    out = []
+    for n in range(len(items)):
+        (w, title, lines, key) = items[n]
+        if key:
+            out.append(box(round(x), y, w, h, title, lines, "dg-key", "dg-t dg-kt"))
+        else:
+            out.append(box(round(x), y, w, h, title, lines))
+        if n < len(items) - 1:
+            nxt_key = items[n + 1][3]
+            kind = "ink"
+            if key and nxt_key:
+                kind = "key"
+            out.append(arrow(round(x + w + 4), y + h / 2, round(x + w + gap - 4), y + h / 2, kind))
+        x += w + gap
+    return "\n".join(out)
+
+
+def ebay25():
+    p = []
+    p.append(chain([
+        (104, "Labeled titles", ["5,000, German", "car parts"], False),
+        (168, "Clean the labels", ["5 folds × 7 seeds: a span", "no run predicts becomes O"], True),
+        (146, "Train DeBERTa-v3", ["small, base, large", "5 folds each"], False),
+        (146, "Threshold per class", ["tuned on the", "held-out fold"], True),
+        (168, "Vote", ["majority votes, then the", "overlap of 2 ensembles"], True),
+    ], 40, 66))
+    p.append(text(440, 136, "Metric F0.2: a wrong tag costs much more than a missed tag.", "dg-s"))
+    p.append(text(440, 152, "The three marked steps remove false positives.", "dg-s dg-kt"))
+    return svg(168, "eBay 2025 method",
+               "Labels are cleaned with out-of-fold predictions. DeBERTa-v3 models are trained on folds. "
+               "A threshold per class and ensemble votes keep only confident tags.", p)
+
+
+def ebay24():
+    p = []
+    p.append(chain([
+        (96, "eBay listing", ["raw HTML"], False),
+        (92, "HTML to text", [], False),
+        (148, "Clean the text", ["Qwen2.5-32B-Instruct", "removes the noise"], True),
+        (166, "Fine-tune with LoRA", ["Mistral-Nemo, Qwen2.5-14B", "k folds each"], True),
+        (106, "Majority vote", ["over the k-fold", "models"], False),
+        (128, "Fitment data", ["the vehicles that", "the part fits"], False),
+    ], 36, 66, gap=22))
+    return svg(138, "eBay 2024 method",
+               "The listing HTML becomes text. An LLM cleans the text. Two LLMs are fine-tuned with LoRA on k folds. "
+               "A majority vote gives the fitment data.", p)
+
+
+def ebay23():
+    p = []
+    y, h = 50, 58
+    p.append(text(16, 26, "Runs once for XLM-RoBERTa-large and once for German ELECTRA-large, 10 folds each.", "dg-m", anchor="start"))
+    p.append(box(12, y, 120, h, "Labeled titles", ["5,000"]))
+    p.append(arrow(136, y + 29, 156, y + 29))
+    p.append(box(160, y, 120, h, "Teachers", ["one per fold"]))
+    p.append(arrow(284, y + 29, 304, y + 29))
+    p.append(box(308, y, 124, h, "Pseudo labels", ["teachers tag the", "unlabeled titles"]))
+    p.append(arrow(436, y + 29, 456, y + 29, "key"))
+    p.append(box(460, y, 150, h, "Uncertainty filter", ["MC dropout finds", "the unsure titles"], "dg-key", "dg-t dg-kt"))
+    p.append(arrow(614, y + 29, 634, y + 29, "key"))
+    p.append(box(638, y, 110, h, "Students", ["one per fold"]))
+    p.append(arrow(752, y + 29, 772, y + 29))
+    p.append(box(776, y, 92, h, "Ensemble", ["20 students,", "weighted"]))
+    p.append(box(308, 152, 124, 48, "Unlabeled titles", ["10 million"]))
+    p.append(arrow(370, 148, 370, y + h + 4))
+    p.append(text(535, 128, "the model predicts many times;", "dg-m dg-kt"))
+    p.append(text(535, 142, "if the answers change, the title is dropped", "dg-m dg-kt"))
+    p.append(path(f"M72 {y + h + 2} L72 220 L693 220 L693 {y + h + 6}", "ink", dashed=True))
+    p.append(text(560, 213, "the labeled titles also train the students", "dg-m"))
+    return svg(234, "eBay 2023 method",
+               "Teachers tag the unlabeled titles. MC dropout finds the titles where a teacher is unsure, and those are "
+               "dropped. Students learn from the rest and from the labeled titles. An ensemble gives the final tags.", p)
+
+
+def pacman():
+    p = []
+    p.append(box(16, 82, 130, 60, "Game screen", ["last 4 frames,", "84×84, gray"]))
+    p.append(arrow(150, 112, 172, 112))
+    p.append(box(176, 82, 130, 60, "CNN body", ["shared by", "all heads"]))
+    p.append(path("M310 104 C 326 104, 320 46, 336 46"))
+    p.append(arrow(310, 112, 336, 112, "key"))
+    p.append(path("M310 120 C 326 120, 320 178, 336 178", "key"))
+    p.append(box(340, 22, 204, 48, "Q-head", ["DDQN or Dueling DDQN, 9 moves"]))
+    p.append(box(340, 88, 204, 48, "Helper head 1", ["are the ghosts scared?"], "dg-key", "dg-t dg-kt"))
+    p.append(box(340, 154, 204, 48, "Helper head 2", ["how many power pills are left?"], "dg-key", "dg-t dg-kt"))
+    p.append(box(640, 18, 224, 56, "Shaped reward", ["no progress: −1", "life lost: −200"], "dg-key", "dg-t dg-kt"))
+    p.append(arrow(636, 46, 548, 46, "key"))
+    p.append(text(592, 38, "trains Q", "dg-m dg-kt"))
+    p.append(box(640, 112, 224, 66, "Free labels", ["read from the reward stream,", "no hand labels"]))
+    p.append(path("M636 136 C 600 136, 590 112, 548 112", "ink", dashed=True))
+    p.append(path("M636 154 C 600 154, 590 178, 548 178", "ink", dashed=True))
+    return svg(214, "Ms. Pac-Man method",
+               "The last four game frames go through a shared CNN. A Q-head picks the move. Two helper heads predict "
+               "the ghost state and the power pills left. The reward separates no progress from a lost life.", p)
+
+
 DIAGRAMS = {
     "inspire": (inspire, "The cloud compresses the weights once. The sensor keeps only the small code z and the "
                          "decompressor G, and rebuilds the weights of each layer next to the pixels."),
@@ -266,6 +366,20 @@ DIAGRAMS = {
                    "the pseudo labels of a second model, with a spectral norm penalty."),
     "dfrtsd": (dfrtsd, "A classifier names the weather problem. The matching Enhance-Net cleans the image. "
                        "Then the sign is located and classified."),
+    "ebay25": (ebay25, "The metric punishes a wrong tag much more than a missed tag. So three steps remove false "
+                       "positives: label cleaning, a threshold per class, and votes."),
+    "ebay24": (ebay24, "An LLM cleans the listing text. Two LLMs are fine-tuned with LoRA on k folds. "
+                       "A majority vote gives the final answer."),
+    "ebay23": (ebay23, "Teachers tag the unlabeled titles. Titles where a teacher is unsure are dropped. "
+                       "Students learn from the rest, and an ensemble gives the final tags."),
+    "pacman": (pacman, "Two changes to the baseline: a reward that separates no progress from a lost life, "
+                       "and two helper heads that make the network see the ghost state."),
+}
+
+# which diagrams go on which page
+PAGES = {
+    "publications/index.html": ["inspire", "uap", "mixa", "dcvit", "ssda", "dfrtsd"],
+    "projects/index.html": ["ebay25", "ebay24", "ebay23", "pacman"],
 }
 
 DEFS = ('<svg class="dg-defs" width="0" height="0" aria-hidden="true" focusable="false"><defs>\n'
@@ -283,20 +397,22 @@ def figure(key):
             f'<!-- /method:{key} -->')
 
 
-def main(html_path):
+def build(html_path, keys):
     s = open(html_path).read()
     # shared arrow heads, once, right after <main ...>
     s = re.sub(r'<!-- dg-defs -->.*?<!-- /dg-defs -->\n?', '', s, flags=re.S)
     s = s.replace('<main id="main" class="sa-wrap">',
                   '<main id="main" class="sa-wrap">\n<!-- dg-defs -->' + DEFS + '<!-- /dg-defs -->', 1)
-    for key in DIAGRAMS:
+    for key in keys:
         block = figure(key)
         pat = re.compile(rf'<!-- method:{key} -->.*?<!-- /method:{key} -->', re.S)
         assert len(pat.findall(s)) == 1, key
         s = pat.sub(lambda m: block, s)
     open(html_path, "w").write(s)
-    print("diagrams written:", ", ".join(DIAGRAMS))
+    print(html_path, "->", ", ".join(keys))
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    # run from the site folder:  python3 tools/make_diagrams.py
+    for (page, keys) in PAGES.items():
+        build(page, keys)

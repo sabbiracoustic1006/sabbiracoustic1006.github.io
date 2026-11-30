@@ -362,9 +362,13 @@ html.sa .paper h3 a:hover { color: var(--sa-accent); text-decoration: underline;
   border: 1px solid var(--sa-line);
   border-radius: 12px;
 }
-.method-label { margin: 0 0 8px; font: 500 0.72rem/1 var(--sa-mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--sa-accent-strong); }
+.card .method { background: var(--sa-bg); margin: 14px 0 12px; }
+html.sa .method p.method-label { margin: 0 0 8px; font: 500 0.72rem/1 var(--sa-mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--sa-accent-strong); }
 .method-scroll { overflow-x: auto; }
 .method svg { display: block; width: 100%; min-width: 700px; height: auto; font-family: var(--sa-sans); }
+.method-img { background: #ffffff; border-radius: 8px; padding: 8px; }   /* paper figures have a white background */
+.method-img img { margin-inline: auto; }
+html.sa .method-img-narrow img { max-width: min(100%, 560px); }
 .method figcaption { margin: 10px 0 0; font-size: 0.9rem; color: var(--sa-ink2); max-width: 46em; }
 .dg-t { fill: var(--sa-ink); font-size: 13px; font-weight: 600; }
 .dg-s { fill: var(--sa-ink2); font-size: 11.5px; }

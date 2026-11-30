@@ -34,6 +34,11 @@
 </header>
 
 <main id="main" class="sa-wrap">
+<!-- dg-defs --><svg class="dg-defs" width="0" height="0" aria-hidden="true" focusable="false"><defs>
+<marker id="dg-arrow-ink" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="dg-head dg-ink"/></marker>
+<marker id="dg-arrow-key" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="dg-head dg-key"/></marker>
+<marker id="dg-arrow-bad" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="dg-head dg-bad"/></marker>
+</defs></svg><!-- /dg-defs -->
 
     <div class="page-head">
         <p class="eyebrow">Projects</p>
@@ -48,6 +53,44 @@
                 <p class="metric">1st runner-up</p>
                 <h3>eBay ML Challenge 2025</h3>
                 <p>Sequence tagging on eBay listings. This was our third year in a row in the top 3.</p>
+<!-- method:ebay25 -->
+<figure class="method">
+<p class="method-label">Method</p>
+<div class="method-scroll">
+<svg viewBox="0 0 880 168" role="img" aria-label="eBay 2025 method">
+<title>eBay 2025 method</title>
+<desc>Labels are cleaned with out-of-fold predictions. DeBERTa-v3 models are trained on folds. A threshold per class and ensemble votes keep only confident tags.</desc>
+<rect x="22" y="40" width="104" height="66" rx="8" class="dg-box"/>
+<text x="74.0" y="63.5" class="dg-t" text-anchor="middle">Labeled titles</text>
+<text x="74.0" y="78.5" class="dg-s" text-anchor="middle">5,000, German</text>
+<text x="74.0" y="92.5" class="dg-s" text-anchor="middle">car parts</text>
+<line x1="130" y1="73.0" x2="148" y2="73.0" class="dg-line dg-ink" marker-end="url(#dg-arrow-ink)"/>
+<rect x="152" y="40" width="168" height="66" rx="8" class="dg-key"/>
+<text x="236.0" y="63.5" class="dg-t dg-kt" text-anchor="middle">Clean the labels</text>
+<text x="236.0" y="78.5" class="dg-s" text-anchor="middle">5 folds × 7 seeds: a span</text>
+<text x="236.0" y="92.5" class="dg-s" text-anchor="middle">no run predicts becomes O</text>
+<line x1="324" y1="73.0" x2="342" y2="73.0" class="dg-line dg-ink" marker-end="url(#dg-arrow-ink)"/>
+<rect x="346" y="40" width="146" height="66" rx="8" class="dg-box"/>
+<text x="419.0" y="63.5" class="dg-t" text-anchor="middle">Train DeBERTa-v3</text>
+<text x="419.0" y="78.5" class="dg-s" text-anchor="middle">small, base, large</text>
+<text x="419.0" y="92.5" class="dg-s" text-anchor="middle">5 folds each</text>
+<line x1="496" y1="73.0" x2="514" y2="73.0" class="dg-line dg-ink" marker-end="url(#dg-arrow-ink)"/>
+<rect x="518" y="40" width="146" height="66" rx="8" class="dg-key"/>
+<text x="591.0" y="63.5" class="dg-t dg-kt" text-anchor="middle">Threshold per class</text>
+<text x="591.0" y="78.5" class="dg-s" text-anchor="middle">tuned on the</text>
+<text x="591.0" y="92.5" class="dg-s" text-anchor="middle">held-out fold</text>
+<line x1="668" y1="73.0" x2="686" y2="73.0" class="dg-line dg-key" marker-end="url(#dg-arrow-key)"/>
+<rect x="690" y="40" width="168" height="66" rx="8" class="dg-key"/>
+<text x="774.0" y="63.5" class="dg-t dg-kt" text-anchor="middle">Vote</text>
+<text x="774.0" y="78.5" class="dg-s" text-anchor="middle">majority votes, then the</text>
+<text x="774.0" y="92.5" class="dg-s" text-anchor="middle">overlap of 2 ensembles</text>
+<text x="440" y="136" class="dg-s" text-anchor="middle">Metric F0.2: a wrong tag costs much more than a missed tag.</text>
+<text x="440" y="152" class="dg-s dg-kt" text-anchor="middle">The three marked steps remove false positives.</text>
+</svg>
+</div>
+<figcaption>The metric punishes a wrong tag much more than a missed tag. So three steps remove false positives: label cleaning, a threshold per class, and votes.</figcaption>
+</figure>
+<!-- /method:ebay25 -->
                 <ul class="chips"><li class="chip">NLP</li><li class="chip">Named entity recognition</li></ul>
             </article>
 
@@ -61,6 +104,44 @@
                     <li><strong>Ensemble.</strong> A majority vote combines the predictions of the k-fold models.</li>
                 </ul>
                 <p class="plinks"><a href="/blogs/fine-tuning-llms.html">Read the write-up &rarr;</a></p>
+<!-- method:ebay24 -->
+<figure class="method">
+<p class="method-label">Method</p>
+<div class="method-scroll">
+<svg viewBox="0 0 880 138" role="img" aria-label="eBay 2024 method">
+<title>eBay 2024 method</title>
+<desc>The listing HTML becomes text. An LLM cleans the text. Two LLMs are fine-tuned with LoRA on k folds. A majority vote gives the fitment data.</desc>
+<rect x="17" y="36" width="96" height="66" rx="8" class="dg-box"/>
+<text x="65.0" y="66.5" class="dg-t" text-anchor="middle">eBay listing</text>
+<text x="65.0" y="81.5" class="dg-s" text-anchor="middle">raw HTML</text>
+<line x1="117" y1="69.0" x2="131" y2="69.0" class="dg-line dg-ink" marker-end="url(#dg-arrow-ink)"/>
+<rect x="135" y="36" width="92" height="66" rx="8" class="dg-box"/>
+<text x="181.0" y="73.5" class="dg-t" text-anchor="middle">HTML to text</text>
+<line x1="231" y1="69.0" x2="245" y2="69.0" class="dg-line dg-ink" marker-end="url(#dg-arrow-ink)"/>
+<rect x="249" y="36" width="148" height="66" rx="8" class="dg-key"/>
+<text x="323.0" y="59.5" class="dg-t dg-kt" text-anchor="middle">Clean the text</text>
+<text x="323.0" y="74.5" class="dg-s" text-anchor="middle">Qwen2.5-32B-Instruct</text>
+<text x="323.0" y="88.5" class="dg-s" text-anchor="middle">removes the noise</text>
+<line x1="401" y1="69.0" x2="415" y2="69.0" class="dg-line dg-key" marker-end="url(#dg-arrow-key)"/>
+<rect x="419" y="36" width="166" height="66" rx="8" class="dg-key"/>
+<text x="502.0" y="59.5" class="dg-t dg-kt" text-anchor="middle">Fine-tune with LoRA</text>
+<text x="502.0" y="74.5" class="dg-s" text-anchor="middle">Mistral-Nemo, Qwen2.5-14B</text>
+<text x="502.0" y="88.5" class="dg-s" text-anchor="middle">k folds each</text>
+<line x1="589" y1="69.0" x2="603" y2="69.0" class="dg-line dg-ink" marker-end="url(#dg-arrow-ink)"/>
+<rect x="607" y="36" width="106" height="66" rx="8" class="dg-box"/>
+<text x="660.0" y="59.5" class="dg-t" text-anchor="middle">Majority vote</text>
+<text x="660.0" y="74.5" class="dg-s" text-anchor="middle">over the k-fold</text>
+<text x="660.0" y="88.5" class="dg-s" text-anchor="middle">models</text>
+<line x1="717" y1="69.0" x2="731" y2="69.0" class="dg-line dg-ink" marker-end="url(#dg-arrow-ink)"/>
+<rect x="735" y="36" width="128" height="66" rx="8" class="dg-box"/>
+<text x="799.0" y="59.5" class="dg-t" text-anchor="middle">Fitment data</text>
+<text x="799.0" y="74.5" class="dg-s" text-anchor="middle">the vehicles that</text>
+<text x="799.0" y="88.5" class="dg-s" text-anchor="middle">the part fits</text>
+</svg>
+</div>
+<figcaption>An LLM cleans the listing text. Two LLMs are fine-tuned with LoRA on k folds. A majority vote gives the final answer.</figcaption>
+</figure>
+<!-- /method:ebay24 -->
                 <ul class="chips"><li class="chip">LLMs</li><li class="chip">Information extraction</li><li class="chip">LoRA fine-tuning</li><li class="chip">Model ensemble</li></ul>
             </article>
 
@@ -73,6 +154,53 @@
                     <li><strong>Semi-supervised learning.</strong> The teacher makes pseudo labels on unlabeled data, and uncertain samples are filtered out.</li>
                     <li><strong>Training.</strong> K-fold training and an ensemble combine the predictions of the k-fold models.</li>
                 </ul>
+<!-- method:ebay23 -->
+<figure class="method">
+<p class="method-label">Method</p>
+<div class="method-scroll">
+<svg viewBox="0 0 880 234" role="img" aria-label="eBay 2023 method">
+<title>eBay 2023 method</title>
+<desc>Teachers tag the unlabeled titles. MC dropout finds the titles where a teacher is unsure, and those are dropped. Students learn from the rest and from the labeled titles. An ensemble gives the final tags.</desc>
+<text x="16" y="26" class="dg-m" text-anchor="start">Runs once for XLM-RoBERTa-large and once for German ELECTRA-large, 10 folds each.</text>
+<rect x="12" y="50" width="120" height="58" rx="8" class="dg-box"/>
+<text x="72.0" y="76.5" class="dg-t" text-anchor="middle">Labeled titles</text>
+<text x="72.0" y="91.5" class="dg-s" text-anchor="middle">5,000</text>
+<line x1="136" y1="79" x2="156" y2="79" class="dg-line dg-ink" marker-end="url(#dg-arrow-ink)"/>
+<rect x="160" y="50" width="120" height="58" rx="8" class="dg-box"/>
+<text x="220.0" y="76.5" class="dg-t" text-anchor="middle">Teachers</text>
+<text x="220.0" y="91.5" class="dg-s" text-anchor="middle">one per fold</text>
+<line x1="284" y1="79" x2="304" y2="79" class="dg-line dg-ink" marker-end="url(#dg-arrow-ink)"/>
+<rect x="308" y="50" width="124" height="58" rx="8" class="dg-box"/>
+<text x="370.0" y="69.5" class="dg-t" text-anchor="middle">Pseudo labels</text>
+<text x="370.0" y="84.5" class="dg-s" text-anchor="middle">teachers tag the</text>
+<text x="370.0" y="98.5" class="dg-s" text-anchor="middle">unlabeled titles</text>
+<line x1="436" y1="79" x2="456" y2="79" class="dg-line dg-key" marker-end="url(#dg-arrow-key)"/>
+<rect x="460" y="50" width="150" height="58" rx="8" class="dg-key"/>
+<text x="535.0" y="69.5" class="dg-t dg-kt" text-anchor="middle">Uncertainty filter</text>
+<text x="535.0" y="84.5" class="dg-s" text-anchor="middle">MC dropout finds</text>
+<text x="535.0" y="98.5" class="dg-s" text-anchor="middle">the unsure titles</text>
+<line x1="614" y1="79" x2="634" y2="79" class="dg-line dg-key" marker-end="url(#dg-arrow-key)"/>
+<rect x="638" y="50" width="110" height="58" rx="8" class="dg-box"/>
+<text x="693.0" y="76.5" class="dg-t" text-anchor="middle">Students</text>
+<text x="693.0" y="91.5" class="dg-s" text-anchor="middle">one per fold</text>
+<line x1="752" y1="79" x2="772" y2="79" class="dg-line dg-ink" marker-end="url(#dg-arrow-ink)"/>
+<rect x="776" y="50" width="92" height="58" rx="8" class="dg-box"/>
+<text x="822.0" y="69.5" class="dg-t" text-anchor="middle">Ensemble</text>
+<text x="822.0" y="84.5" class="dg-s" text-anchor="middle">20 students,</text>
+<text x="822.0" y="98.5" class="dg-s" text-anchor="middle">weighted</text>
+<rect x="308" y="152" width="124" height="48" rx="8" class="dg-box"/>
+<text x="370.0" y="173.5" class="dg-t" text-anchor="middle">Unlabeled titles</text>
+<text x="370.0" y="188.5" class="dg-s" text-anchor="middle">10 million</text>
+<line x1="370" y1="148" x2="370" y2="112" class="dg-line dg-ink" marker-end="url(#dg-arrow-ink)"/>
+<text x="535" y="128" class="dg-m dg-kt" text-anchor="middle">the model predicts many times;</text>
+<text x="535" y="142" class="dg-m dg-kt" text-anchor="middle">if the answers change, the title is dropped</text>
+<path d="M72 110 L72 220 L693 220 L693 114" class="dg-line dg-ink" stroke-dasharray="5 4" marker-end="url(#dg-arrow-ink)"/>
+<text x="560" y="213" class="dg-m" text-anchor="middle">the labeled titles also train the students</text>
+</svg>
+</div>
+<figcaption>Teachers tag the unlabeled titles. Titles where a teacher is unsure are dropped. Students learn from the rest, and an ensemble gives the final tags.</figcaption>
+</figure>
+<!-- /method:ebay23 -->
                 <ul class="chips"><li class="chip">NLP</li><li class="chip">Named entity recognition</li><li class="chip">Semi-supervised learning</li><li class="chip">Ensemble methods</li></ul>
             </article>
 
@@ -90,6 +218,51 @@
                     <a href="https://github.com/sabbiracoustic1006/sabbiracoustic1006.github.io/tree/main/projects/ms-pacman-rl/code" target="_blank" rel="noopener">Code &nearr;</a>
                     <a href="/projects/ms-pacman-rl/report.pdf" target="_blank">Report (PDF)</a>
                 </p>
+<!-- method:pacman -->
+<figure class="method">
+<p class="method-label">Method</p>
+<div class="method-scroll">
+<svg viewBox="0 0 880 214" role="img" aria-label="Ms. Pac-Man method">
+<title>Ms. Pac-Man method</title>
+<desc>The last four game frames go through a shared CNN. A Q-head picks the move. Two helper heads predict the ghost state and the power pills left. The reward separates no progress from a lost life.</desc>
+<rect x="16" y="82" width="130" height="60" rx="8" class="dg-box"/>
+<text x="81.0" y="102.5" class="dg-t" text-anchor="middle">Game screen</text>
+<text x="81.0" y="117.5" class="dg-s" text-anchor="middle">last 4 frames,</text>
+<text x="81.0" y="131.5" class="dg-s" text-anchor="middle">84×84, gray</text>
+<line x1="150" y1="112" x2="172" y2="112" class="dg-line dg-ink" marker-end="url(#dg-arrow-ink)"/>
+<rect x="176" y="82" width="130" height="60" rx="8" class="dg-box"/>
+<text x="241.0" y="102.5" class="dg-t" text-anchor="middle">CNN body</text>
+<text x="241.0" y="117.5" class="dg-s" text-anchor="middle">shared by</text>
+<text x="241.0" y="131.5" class="dg-s" text-anchor="middle">all heads</text>
+<path d="M310 104 C 326 104, 320 46, 336 46" class="dg-line dg-ink" marker-end="url(#dg-arrow-ink)"/>
+<line x1="310" y1="112" x2="336" y2="112" class="dg-line dg-key" marker-end="url(#dg-arrow-key)"/>
+<path d="M310 120 C 326 120, 320 178, 336 178" class="dg-line dg-key" marker-end="url(#dg-arrow-key)"/>
+<rect x="340" y="22" width="204" height="48" rx="8" class="dg-box"/>
+<text x="442.0" y="43.5" class="dg-t" text-anchor="middle">Q-head</text>
+<text x="442.0" y="58.5" class="dg-s" text-anchor="middle">DDQN or Dueling DDQN, 9 moves</text>
+<rect x="340" y="88" width="204" height="48" rx="8" class="dg-key"/>
+<text x="442.0" y="109.5" class="dg-t dg-kt" text-anchor="middle">Helper head 1</text>
+<text x="442.0" y="124.5" class="dg-s" text-anchor="middle">are the ghosts scared?</text>
+<rect x="340" y="154" width="204" height="48" rx="8" class="dg-key"/>
+<text x="442.0" y="175.5" class="dg-t dg-kt" text-anchor="middle">Helper head 2</text>
+<text x="442.0" y="190.5" class="dg-s" text-anchor="middle">how many power pills are left?</text>
+<rect x="640" y="18" width="224" height="56" rx="8" class="dg-key"/>
+<text x="752.0" y="36.5" class="dg-t dg-kt" text-anchor="middle">Shaped reward</text>
+<text x="752.0" y="51.5" class="dg-s" text-anchor="middle">no progress: −1</text>
+<text x="752.0" y="65.5" class="dg-s" text-anchor="middle">life lost: −200</text>
+<line x1="636" y1="46" x2="548" y2="46" class="dg-line dg-key" marker-end="url(#dg-arrow-key)"/>
+<text x="592" y="38" class="dg-m dg-kt" text-anchor="middle">trains Q</text>
+<rect x="640" y="112" width="224" height="66" rx="8" class="dg-box"/>
+<text x="752.0" y="135.5" class="dg-t" text-anchor="middle">Free labels</text>
+<text x="752.0" y="150.5" class="dg-s" text-anchor="middle">read from the reward stream,</text>
+<text x="752.0" y="164.5" class="dg-s" text-anchor="middle">no hand labels</text>
+<path d="M636 136 C 600 136, 590 112, 548 112" class="dg-line dg-ink" stroke-dasharray="5 4" marker-end="url(#dg-arrow-ink)"/>
+<path d="M636 154 C 600 154, 590 178, 548 178" class="dg-line dg-ink" stroke-dasharray="5 4" marker-end="url(#dg-arrow-ink)"/>
+</svg>
+</div>
+<figcaption>Two changes to the baseline: a reward that separates no progress from a lost life, and two helper heads that make the network see the ghost state.</figcaption>
+</figure>
+<!-- /method:pacman -->
                 <ul class="chips"><li class="chip">Reinforcement learning</li><li class="chip">DDQN / Dueling DDQN</li><li class="chip">Auxiliary tasks</li><li class="chip">PyTorch</li></ul>
             </article>
 
