@@ -50,6 +50,19 @@
         <div class="cards wide">
 
             <article class="card">
+                <p class="metric">4 methods<small>each with my own CUDA kernel &middot; 3B model</small></p>
+                <h3><a href="/blogs/llm-in-cuda.html">LLM methods with hand-written CUDA kernels</a></h3>
+                <p>A learning project. I wrote the core of each method as a small CUDA kernel, checked it against PyTorch, and tested it on Qwen2.5-3B on one Colab L4 GPU.</p>
+                <ul>
+                    <li><strong>Quantization.</strong> 8 bits: perplexity 9.556 &rarr; 9.563 at half the size. 4 bits work only with one scale per small group (15.2).</li>
+                    <li><strong>LoRA and QLoRA.</strong> Banking77 accuracy 52.6% &rarr; 74.2%. With a 4-bit base: 73.8%, and the base takes 1.95 GB, not 5.85 GB.</li>
+                    <li><strong>DPO.</strong> Positive movie-review text on new prompts: 68.0% &rarr; 98.5%.</li>
+                </ul>
+                <p class="plinks"><a href="/blogs/llm-in-cuda.html">Read the write-up &rarr;</a> <a href="https://github.com/sabbiracoustic1006/llm-cuda-lab" target="_blank" rel="noopener">Code &nearr;</a></p>
+                <ul class="chips"><li class="chip">CUDA</li><li class="chip">LLMs</li><li class="chip">Quantization</li><li class="chip">LoRA</li><li class="chip">DPO</li></ul>
+            </article>
+
+            <article class="card">
                 <p class="metric">1st runner-up</p>
                 <h3>eBay ML Challenge 2025</h3>
                 <p>Sequence tagging on eBay listings. This was our third year in a row in the top 3.</p>
