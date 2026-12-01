@@ -14,7 +14,11 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap">
-    <link rel="stylesheet" href="/assets/styles/site.css?v=20261201a">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+    <link rel="stylesheet" href="/assets/styles/site.css?v=20261201b">
+    <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+    <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"
+        onload="renderMathInElement(document.body, {delimiters: [{left: '\\[', right: '\\]', display: true}, {left: '\\(', right: '\\)', display: false}]});"></script>
 </head>
 <body>
 <a class="sa-skip" href="#main">Skip to content</a>
@@ -34,68 +38,180 @@
     <div class="page-head">
         <p class="eyebrow">Writing · December 2026</p>
         <h1>LLM methods with my own CUDA kernels</h1>
-        <p>I rebuilt the core of five LLM methods as small CUDA kernels and tested each one on a 3-billion-parameter model.
-        This is a learning project: short code, real runs, honest numbers.</p>
+        <p>Quantization, LoRA, QLoRA, DPO and GRPO: I rebuilt the core of these five methods as small CUDA kernels and tested each one on a
+        3-billion-parameter language model. For each method this article gives the problem, the equations, the kernel and the
+        numbers of a real run.</p>
         <p class="post-links"><a href="https://github.com/sabbiracoustic1006/llm-cuda-lab" target="_blank" rel="noopener">Code on GitHub &nearr;</a></p>
     </div>
     <article class="page-body post">
-        <nav class="post-toc" aria-label="Sections"><a href="#setup">Setup</a><a href="#quantization">1. Quantization</a><a href="#lora">2. LoRA</a><a href="#qlora">3. QLoRA</a><a href="#dpo">4. DPO</a><a href="#grpo">5. GRPO for code</a><a href="#speed">Speed</a></nav>
+        <nav class="post-toc" aria-label="Sections"><a href="#why">Why</a><a href="#setup">Setup</a><a href="#quantization">1. Quantization</a><a href="#lora">2. LoRA</a><a href="#qlora">3. QLoRA</a><a href="#dpo">4. DPO</a><a href="#grpo">5. GRPO</a><a href="#speed">Speed</a><a href="#learned">What I take from this</a></nav>
         
+<section id="why">
+<h2>Why write the kernels myself?</h2>
+<p>Quantization, LoRA and DPO are one line of code today. One flag loads a model in 4 bits, one function call adds LoRA,
+and a trainer class runs DPO. That is the right way to get work done. However, it also means that I could use all of these
+methods for years and still not know what the GPU does when I call them.</p>
+<p>In my PhD I worked on model compression and on the security of model weights. In both lines of work the interesting part
+was always below the library call: which bits of a weight are stored, where they live in memory, and what a small change in
+them does to the output of the model. Large language models are now the place where these questions matter most, so I gave
+myself an exercise to learn them properly.</p>
+<p>The exercise has three rules.</p>
+<ul class="post-points">
+<li><b>One real model.</b> All experiments use Qwen2.5-3B-Instruct with 3.086 billion parameters. A toy network hides the problems
+that make these methods hard, such as a vocabulary of 151,936 tokens or weight matrices with a few very large entries.</li>
+<li><b>The part that makes a method what it is must be my own CUDA kernel.</b> This is the rounding in quantization, the two
+low-rank products in LoRA, and the loss with its gradient in DPO and GRPO. PyTorch keeps the jobs that are the same in every
+method: the large matrix products of the frozen model, the chain rule between layers, and the optimizer step.</li>
+<li><b>Every kernel is first checked against PyTorch.</b> It must give the same output and the same gradient on random
+inputs before it runs in an experiment.</li>
+</ul>
+<p>The result is five small studies, one for each method. Each study has the same four parts: the problem that the method
+solves, the equations, the kernel, and an experiment with its numbers. I kept the kernels in their simplest form, one thread
+for one output number, because the aim is to understand the methods and not to beat a tuned library. The last part of the
+article measures what this simplicity costs.</p>
+</section>
 <section id="setup">
 <h2>The setup</h2>
-<p>One model, one GPU, one rule. The model is <b>Qwen2.5-3B-Instruct</b> (3.086 billion parameters). The GPU is one
-NVIDIA L4 (24 GB) on Google Colab. The rule: the part that makes each method what it is must be <b>my own CUDA kernel</b>,
-not a library call.</p>
-<p>The kernels live in plain <code>.cu</code> files. <code>nvcc</code> builds them into one shared library. Python calls them
-with the memory address of a PyTorch tensor, so there is no copy. PyTorch still does the heavy matrix products of the frozen
-model and the optimizer step.</p>
-<figure class="post-code"><figcaption>How a kernel is called from PyTorch</figcaption><pre><code><span class="cm"># cuda_lib.py (short form)</span>
-subprocess.run(["nvcc", "-O3", "-shared", "-Xcompiler", "-fPIC", "-o", "libkernels.so", *cu_files])
-lib = ctypes.CDLL("libkernels.so")
+<p>The kernels live in plain <code>.cu</code> files. The compiler <code>nvcc</code> builds them into one shared library, and
+Python loads this library with <code>ctypes</code>. A kernel does not get a copy of the data. It gets the memory address of a
+PyTorch tensor that is already on the GPU, and it reads and writes that memory in place.</p>
+<figure class="post-code"><figcaption><b>Listing 1</b> How Python calls a kernel (cuda_lib.py, short form)</figcaption><pre><code>flags = ["-O3", "-shared", "-Xcompiler", "-fPIC"]
+subprocess.run(["nvcc"] + flags + ["-o", "libkernels.so"] + cu_files)  <span class="co">1</span>
+lib = ctypes.CDLL("libkernels.so")  <span class="co">2</span>
 
-def ptr(t):                               <span class="cm"># PyTorch owns the GPU memory.</span>
-    return ctypes.c_void_p(t.data_ptr())  <span class="cm"># The kernel gets the raw address.</span>
+def ptr(t):
+    return ctypes.c_void_p(t.data_ptr())  <span class="co">3</span>
 
-lib.quant_int8(ptr(w), ptr(q), ptr(scales), group_size, n)</code></pre></figure>
-<p><b>Every kernel is checked against PyTorch</b> on random inputs before it is used: same output, same gradient, to about 6 digits.
-The checks are in <a href="https://github.com/sabbiracoustic1006/llm-cuda-lab/blob/main/test_kernels.py" target="_blank" rel="noopener">test_kernels.py</a>.</p>
+lib.quant_int8(ptr(w), ptr(q), ptr(scales), group_size, n)  <span class="co">4</span></code></pre><ol class="post-code-notes"><li>Build all .cu files into one library</li><li>Load it into the Python process</li><li>The address of the tensor's memory on the GPU</li><li>The kernel works on PyTorch's memory. No copy</li></ol></figure>
+<p>For a kernel that is part of training, I wrap the call in a <code>torch.autograd.Function</code>. Its forward method calls
+the forward kernel, and its backward method calls the gradient kernel. So PyTorch still walks the graph, but the numbers of
+that node come from my code.</p>
+<p>All kernels below start with the same two lines. The first line turns the block and thread numbers into one global index,
+and the second line stops the threads that have no work, because the GPU starts threads in blocks of 256 and the last block is
+seldom full. I explain these two lines here once. In the listings, the note on the first line only says what one thread owns.</p>
+<p><b>The check.</b> Before a kernel is used, a test compares it with the same math written in PyTorch on random inputs. The
+outputs and the gradients agree to about 6 digits, which is the precision of 32-bit floats. The tests are in
+<a href="https://github.com/sabbiracoustic1006/llm-cuda-lab/blob/main/test_kernels.py" target="_blank" rel="noopener">test_kernels.py</a>.</p>
+<p>Parts 1 to 4 ran on one NVIDIA L4 (24 GB) on Google Colab. Part 5 ran on a T4 (16 GB), because Colab had no free L4 on
+that day.</p>
 </section>
 <section id="quantization">
-<h2>1. Quantization: fewer bits per weight</h2>
-<p><b>Idea.</b> A weight is a 16-bit number. Store it as a small integer instead: <code>q = round(w / scale)</code>. To use it,
-multiply back: <code>w ≈ q · scale</code>. With 8 bits the integer goes from −127 to 127. With 4 bits it goes from −7 to 7, and
-two weights fit in one byte.</p>
-<p><b>The one decision that matters: who shares a scale?</b> The scale is the largest weight of a group, divided by 127 or 7.
-One large weight makes the scale large, and then all small weights of the group round to zero. So smaller groups are safer.
-I test the three options of the <i>CUDA for LLMs</i> book with one rule, <code>scale = scales[i / group_size]</code>:
-one scale for the whole matrix (tensor-wise), one per output row (channel-wise), one per 128 or 32 neighbours (group-wise).</p>
-<figure class="post-code"><figcaption>kernels/quant.cu: pack two weights into one byte, and unpack them</figcaption><pre><code>__global__ void quantize_int4_packed(const float* w, uint8_t* q, const float* scales,
-                                     i64 group_size, i64 n) {
-    i64 j = (i64)blockIdx.x * blockDim.x + threadIdx.x;
-    if (j &gt;= (n + 1) / 2) return;
-    i64 a = 2 * j;
-    i64 b = 2 * j + 1;
-    int8_t qa = to_int4(w[a], scales[a / group_size]);
-    int8_t qb = 0;
-    if (b &lt; n) qb = to_int4(w[b], scales[b / group_size]);
-    q[j] = (uint8_t)(((qa &amp; 0x0F) &lt;&lt; 4) | (qb &amp; 0x0F));
+<h2>1. Quantization: fewer bits for each weight</h2>
+<h3>The problem</h3>
+<p>The model stores each weight as a 16-bit number. With 3.086 billion weights this is 5.17 GB before the first
+token is processed. Quantization stores a weight as a small integer instead, so the same model needs a half or a quarter of
+the memory. The integer has only a few levels, so the stored weight is no longer the true weight. The whole question of
+quantization is how to keep this error small enough that the model does not notice.</p>
+<h3>The method</h3>
+<p>I use symmetric quantization. A group of weights shares one positive number, the scale \(s\). Each weight \(w\) is divided
+by the scale, rounded to the nearest integer and clamped to the range of the integer type:</p>
+<div class="post-eq">\[ q = \operatorname{clamp}\!\left(\operatorname{round}\!\left(\frac{w}{s}\right),\, -q_{\max},\, q_{\max}\right),
+\qquad \hat{w} = q \cdot s. \tag{1} \]</div>
+<p>Here \(q\) is the stored integer, \(\hat{w}\) is the weight that the model uses later, and \(q_{\max}\) is the largest
+level: 127 for 8 bits and 7 for 4 bits. The scale is chosen so that the largest weight of the group lands exactly on the
+largest level:</p>
+<div class="post-eq">\[ s = \frac{\max_{i \in \text{group}} |w_i|}{q_{\max}}. \tag{2} \]</div>
+<p>With this scale no weight is clamped, and rounding moves a weight by at most half a step. So the error of each weight is
+bounded by</p>
+<div class="post-eq">\[ |w - \hat{w}| \;\le\; \frac{s}{2} \;=\; \frac{\max_i |w_i|}{2\, q_{\max}}. \tag{3} \]</div>
+<p>Equation 3 holds the main lesson of this part. The error of <i>every</i> weight in a group is set by the <i>largest</i>
+weight in that group. One large weight makes the step large for all of its neighbours.</p>
+<div class="post-ex"><p class="lbl">A small example</p>
+<p>Take four weights, \([0.02,\; -0.01,\; 0.03,\; 0.90]\), and 4 bits. With one scale for all four, \(s = 0.90 / 7 = 0.129\).
+The first three weights divided by 0.129 are 0.16, −0.08 and 0.23, and all of them round to 0. Only the large weight
+survives: the stored weights are \([0,\; 0,\; 0,\; 0.90]\).</p>
+<p>Now give the first three weights their own scale, \(s = 0.03 / 7 = 0.0043\). They become the levels 5, −2 and 7, and the
+stored weights are \([0.021,\; -0.009,\; 0.030]\). Nothing about the rounding changed. Only the question "who shares a scale?"
+changed.</p></div>
+<p>Hence the one design choice that I test is the size of the group. The <i>CUDA for LLMs</i> book describes three options, and
+all three follow from one rule in the kernel, <code>scale = scales[i / group_size]</code>: one scale for the whole matrix
+(tensor-wise), one scale for each output row (channel-wise), or one scale for each run of \(G\) neighbouring weights
+(group-wise). Smaller groups are safer, but each scale is a 32-bit number that must be stored too. With \(b\) bits for a
+weight and one scale for \(G\) weights, the real cost is</p>
+<div class="post-eq">\[ \text{bits per weight} = b + \frac{32}{G}. \tag{4} \]</div>
+<p>For 4 bits and \(G = 128\) this is 4.25 bits. For \(G = 32\) it is 5 bits, so the scales alone cost one extra bit.</p>
+<h3>The kernels</h3>
+<p>The first kernel finds the largest absolute weight of each group. One thread owns one group and walks over its weights.</p>
+<figure class="post-code"><figcaption><b>Listing 2</b> Largest absolute weight of each group (kernels/quant.cu)</figcaption><pre><code>__global__ void group_absmax(const float* weights, float* absmax, i64 group_size,
+                             i64 num_weights, i64 num_groups) {
+    i64 group = (i64)blockIdx.x * blockDim.x + threadIdx.x;  <span class="co">1</span>
+    if (group &gt;= num_groups) return;
+
+    i64 first = group * group_size;  <span class="co">2</span>
+    i64 last = first + group_size;
+    if (last &gt; num_weights) last = num_weights;  <span class="co">3</span>
+
+    float largest = 0.0f;
+    for (i64 i = first; i &lt; last; i++) {
+        largest = fmaxf(largest, fabsf(weights[i]));  <span class="co">4</span>
+    }
+    absmax[group] = largest;
+}</code></pre><ol class="post-code-notes"><li>One thread per group</li><li>This group owns weights [first, last)</li><li>The last group can be shorter</li><li>Walk the group, keep the largest |w|</li></ol></figure>
+<p>The 8-bit kernel is Equation 1 written out, with one thread for each weight.</p>
+<figure class="post-code"><figcaption><b>Listing 3</b> FP32 to INT8 (kernels/quant.cu)</figcaption><pre><code>__global__ void quantize_int8(const float* weights, int8_t* quantized,
+                              const float* scales, i64 group_size, i64 num_weights) {
+    i64 idx = (i64)blockIdx.x * blockDim.x + threadIdx.x;  <span class="co">1</span>
+    if (idx &gt;= num_weights) return;
+
+    float scale = scales[idx / group_size];  <span class="co">2</span>
+    float scaled = weights[idx] / scale;  <span class="co">3</span>
+    scaled = fmaxf(fminf(scaled, 127.0f), -127.0f);  <span class="co">4</span>
+    quantized[idx] = (int8_t)roundf(scaled);  <span class="co">5</span>
+}</code></pre><ol class="post-code-notes"><li>One thread per weight</li><li>The scale of this weight's group</li><li>Map the weight to the integer range</li><li>Clamp to [-127, 127]</li><li>Round to the nearest level</li></ol></figure>
+<p>A byte is the smallest unit of memory that a program can address, so a 4-bit weight cannot be stored alone. The 4-bit
+kernel packs two weights into each byte: the first one into the high 4 bits and the second one into the low 4 bits. One
+thread writes one byte, so two threads never write into the same byte.</p>
+<figure class="post-code"><figcaption><b>Listing 4</b> FP32 to packed INT4: two weights in one byte (kernels/quant.cu)</figcaption><pre><code>__device__ int8_t to_int4(float weight, float scale) {
+    float scaled = weight / scale;
+    scaled = fmaxf(fminf(scaled, 7.0f), -7.0f);
+    return (int8_t)roundf(scaled);
 }
 
-__global__ void dequantize_int4_packed(const uint8_t* q, float* w, const float* scales,
-                                       i64 group_size, i64 n) {
-    i64 j = (i64)blockIdx.x * blockDim.x + threadIdx.x;
-    if (j &gt;= (n + 1) / 2) return;
-    i64 a = 2 * j;
-    i64 b = 2 * j + 1;
-    int8_t qa = (int8_t)(q[j] &gt;&gt; 4);
-    int8_t qb = (int8_t)(q[j] &amp; 0x0F);
-    if (qa &amp; 0x08) qa |= 0xF0;          <span class="cm">// sign extension: 4-bit negative -&gt; 8-bit negative</span>
-    if (qb &amp; 0x08) qb |= 0xF0;
-    w[a] = (float)qa * scales[a / group_size];
-    if (b &lt; n) w[b] = (float)qb * scales[b / group_size];
-}</code></pre></figure>
-<p><b>Test.</b> I quantize all 2.775 billion weights of the transformer blocks, put the rebuilt
-weights back, and measure perplexity on WikiText-2 (lower is better; 40 windows of 1,024 tokens).</p>
+__global__ void quantize_int4_packed(const float* weights, uint8_t* packed,
+                                     const float* scales, i64 group_size,
+                                     i64 num_weights) {
+    i64 byte = (i64)blockIdx.x * blockDim.x + threadIdx.x;  <span class="co">1</span>
+    if (byte &gt;= (num_weights + 1) / 2) return;
+
+    i64 first = 2 * byte;  <span class="co">2</span>
+    i64 second = 2 * byte + 1;
+
+    int8_t high = to_int4(weights[first], scales[first / group_size]);
+    int8_t low = 0;
+    if (second &lt; num_weights) {  <span class="co">3</span>
+        low = to_int4(weights[second], scales[second / group_size]);
+    }
+
+    packed[byte] = (uint8_t)(((high &amp; 0x0F) &lt;&lt; 4) | (low &amp; 0x0F));  <span class="co">4</span>
+}</code></pre><ol class="post-code-notes"><li>One thread per output byte</li><li>The two weights that share this byte</li><li>An odd count leaves the last half empty</li><li>Keep 4 bits of each, first weight on top</li></ol></figure>
+<p>Unpacking needs one detail that is easy to miss. The levels are signed, and a 4-bit pattern alone does not carry its sign
+into an 8-bit integer. Take the levels 5 and −2 from the example above. In 4 bits they are <code>0101</code> and
+<code>1110</code>, and the byte is <code>0101 1110</code>. When the low half is read back as an 8-bit number it is
+<code>0000 1110</code>, which is 14 and not −2. The kernel checks the sign bit of the 4-bit value and, when it is set, fills
+the upper four bits with ones. This gives <code>1111 1110</code>, which is −2 again.</p>
+<figure class="post-code"><figcaption><b>Listing 5</b> Packed INT4 back to FP32 (kernels/quant.cu)</figcaption><pre><code>__global__ void dequantize_int4_packed(const uint8_t* packed, float* weights,
+                                       const float* scales, i64 group_size,
+                                       i64 num_weights) {
+    i64 byte = (i64)blockIdx.x * blockDim.x + threadIdx.x;  <span class="co">1</span>
+    if (byte &gt;= (num_weights + 1) / 2) return;
+
+    i64 first = 2 * byte;
+    i64 second = 2 * byte + 1;
+
+    int8_t high = (int8_t)(packed[byte] &gt;&gt; 4);  <span class="co">2</span>
+    int8_t low = (int8_t)(packed[byte] &amp; 0x0F);  <span class="co">3</span>
+    if (high &amp; 0x08) high |= 0xF0;  <span class="co">4</span>
+    if (low &amp; 0x08) low |= 0xF0;
+
+    weights[first] = (float)high * scales[first / group_size];  <span class="co">5</span>
+    if (second &lt; num_weights) {
+        weights[second] = (float)low * scales[second / group_size];
+    }
+}</code></pre><ol class="post-code-notes"><li>One thread per input byte</li><li>Upper 4 bits = first weight</li><li>Lower 4 bits = second weight</li><li>Sign extension: a 4-bit negative becomes an 8-bit negative</li><li>Back to FP32 with the scale of the group</li></ol></figure>
+<h3>The experiment</h3>
+<p>I quantize all 2.775 billion weights of the transformer blocks, write the rebuilt weights \(\hat{w}\) back into the
+model, and measure the perplexity on the first 40,920 tokens of the WikiText-2 test set, in windows of 1,024 tokens. Perplexity tells how surprised the
+model is by real text, so lower is better. The embeddings and the output layer stay in 16 bits.</p>
 <figure class="post-fig"><div class="post-fig-scroll"><svg viewBox="0 0 680 252" role="img" aria-label="Bar chart">
 <text x="140" y="24" class="ch-t ch-name" text-anchor="end">FP16</text>
 <rect x="150" y="11" width="180.5" height="18" rx="3" class="ch-bar ch-base"/>
@@ -121,57 +237,143 @@ weights back, and measure perplexity on WikiText-2 (lower is better; 40 windows 
 <text x="140" y="234" class="ch-t ch-name" text-anchor="end">INT4 group32</text>
 <rect x="150" y="221" width="227.8" height="18" rx="3" class="ch-bar ch-ok"/>
 <text x="385.8" y="234" class="ch-t ch-val ch-ok" text-anchor="start">12.06</text>
-</svg></div><figcaption>Perplexity on WikiText-2 after the round trip. Bars are cut at 18. Lower is better.</figcaption></figure>
+</svg></div><figcaption>Perplexity on WikiText-2 after the weights are quantized and rebuilt. Bars are cut at 18. Lower is better.</figcaption></figure>
 <div class="post-table-scroll"><table class="post-table"><thead><tr><th>Setting</th><th>Bits per weight</th><th>Size</th><th>Weight error</th><th>Perplexity</th></tr></thead><tbody><tr><td>FP16 (baseline)</td><td>16.00</td><td>5.17 GB</td><td>0.0%</td><td>9.56</td></tr><tr><td>INT8 tensor</td><td>8.00</td><td>2.58 GB</td><td>6.0%</td><td>9.90</td></tr><tr><td>INT8 channel</td><td>8.01</td><td>2.59 GB</td><td>1.0%</td><td>9.60</td></tr><tr><td>INT8 group128</td><td>8.25</td><td>2.67 GB</td><td>0.7%</td><td>9.56</td></tr><tr><td>INT4 tensor</td><td>4.00</td><td>1.29 GB</td><td>82.0%</td><td>228 million</td></tr><tr><td>INT4 channel</td><td>4.01</td><td>1.30 GB</td><td>18.4%</td><td>1.5 million</td></tr><tr><td>INT4 group128</td><td>4.25</td><td>1.37 GB</td><td>12.5%</td><td>15.15</td></tr><tr><td>INT4 group32</td><td>5.00</td><td>1.61 GB</td><td>10.1%</td><td>12.06</td></tr></tbody></table></div>
-<ul class="post-points">
-<li><b>8 bits are almost free.</b> With one scale per 128 weights: 9.563 against 9.556 for 16 bits, at half the size.</li>
-<li><b>4 bits need small groups.</b> With this plain rounding, one scale per matrix or per row destroys the model. One scale per 128 weights gives
-15.15, and one per 32 gives 12.06 (but the extra scales cost 1 bit per weight).</li>
-<li><b>This is plain rounding.</b> Methods such as GPTQ and AWQ also use calibration data to choose what to round, and they get closer to the 16-bit model at 4 bits.</li>
-</ul>
+<h3>What the numbers say</h3>
+<p><b>Eight bits are almost free.</b> With one scale for 128 weights the perplexity is 9.563 against 9.556 for
+the 16-bit model, at about half of the size. Even one scale for a whole matrix gives 9.90. With 255 levels, a
+large weight in the group still leaves enough levels for the small ones.</p>
+<p><b>Four bits are a different regime.</b> With only 15 levels, the effect of the small example above appears in the real
+model. One scale for a matrix gives a relative weight error of 82% and a perplexity of 228 million, and
+one scale for a row is not much better at 1.5 million. The model is destroyed in both cases. With one scale for 128
+weights the perplexity returns to 15.15, and with one scale for 32 weights to 12.06.</p>
+<p><b>The weight error alone does not predict the damage.</b> Between the row-wise and the 128-group setting the weight error
+only falls from 18% to 12.5%, yet the perplexity falls by five orders of magnitude. The error of one
+layer becomes the input error of the next layer, and the model has 36 blocks, so there seems to be a point below which the
+errors stay small and above which they grow from layer to layer.</p>
+<p><b>The limit of this study.</b> I use plain rounding with no data. Methods such as GPTQ and AWQ look at real activations
+to decide which weights may be rounded more roughly, and they get much closer to the 16-bit model at 4 bits. The gap between
+15.15 and 9.556 is the room that these methods work in.</p>
 </section>
 <section id="lora">
-<h2>2. LoRA: train a small side path</h2>
-<p><b>Idea.</b> Freeze the big weight matrix <code>W</code>. Add a small detour next to it: squeeze the input down to 8 numbers
-with <code>A</code>, then expand back with <code>B</code>. Only <code>A</code> and <code>B</code> learn.
-<code>y = x Wᵀ + s · (x Aᵀ) Bᵀ</code>. <code>B</code> starts at zero, so training starts from the unchanged model.</p>
-<figure class="post-code"><figcaption>kernels/lora.cu: the forward pass, down to rank 8 and back up</figcaption><pre><code>__global__ void project_down(const float* x, const float* A, float* h, int n, int d_in,
-                             int r) {
-    i64 t = (i64)blockIdx.x * blockDim.x + threadIdx.x;
-    if (t &gt;= (i64)n * r) return;
-    int i = (int)(t / r);
-    int k = (int)(t % r);
-    const float* xi = x + (i64)i * d_in;
-    const float* Ak = A + (i64)k * d_in;
+<h2>2. LoRA: train a small path next to a frozen layer</h2>
+<h3>The problem</h3>
+<p>To fine-tune all 3.086 billion weights, the GPU must hold a gradient for each weight and, with the Adam optimizer, two
+more numbers for each weight. This does not fit on one 24 GB card. LoRA rests on one observation: the <i>change</i> that
+fine-tuning makes to a weight matrix can be approximated well by a matrix of very low rank. So it is enough to train that
+small change and to leave the matrix itself frozen.</p>
+<h3>The method</h3>
+<p>Let a frozen layer compute \(y = x W^{\top}\), where \(x \in \mathbb{R}^{n \times d_{\text{in}}}\) holds the \(n\) tokens of
+the batch as rows and \(W \in \mathbb{R}^{d_{\text{out}} \times d_{\text{in}}}\). LoRA adds a second path next to it:</p>
+<div class="post-eq">\[ h = x A^{\top}, \qquad y = x W^{\top} + s \cdot h B^{\top}, \qquad s = \frac{\alpha}{r}. \tag{5} \]</div>
+<p>The matrix \(A \in \mathbb{R}^{r \times d_{\text{in}}}\) squeezes each token down to \(r\) numbers, and
+\(B \in \mathbb{R}^{d_{\text{out}} \times r}\) expands them back. Only \(A\) and \(B\) are trained. \(B\) starts at zero, so at
+the first step the second path adds nothing and training starts exactly from the original model. The factor \(s\) keeps the
+size of the update stable when the rank \(r\) is changed.</p>
+<p>The saving is easy to count. In Qwen2.5-3B-Instruct the query layer maps 2,048 numbers to 2,048 numbers and the value layer maps
+2,048 to 256. With \(r = 8\), the two paths of one block have \(8 \cdot (2048 + 2048) + 8 \cdot (2048 + 256) = 51{,}200\)
+weights. The model has 36 blocks, which gives 1,843,200 trainable weights, or 0.06% of the model.</p>
+<p>For the backward pass I follow the chain backward from the loss \(L\). Let \(g = \partial L / \partial y\) be the gradient
+that arrives at the output of the layer, with one row for each token. A change in \(B\) changes \(y\) through \(h\), and a
+change in \(A\) changes \(h\) first. So there are four results:</p>
+<div class="post-eq">\[ \begin{aligned}
+g_h &amp;= s \cdot g\, B &amp;&amp; \in \mathbb{R}^{n \times r} &amp;&amp; \text{the gradient, carried back to the small space} \\[8pt]
+\frac{\partial L}{\partial B} &amp;= s \cdot g^{\top} h &amp;&amp; \in \mathbb{R}^{d_{\text{out}} \times r} \\[8pt]
+\frac{\partial L}{\partial A} &amp;= g_h^{\top}\, x &amp;&amp; \in \mathbb{R}^{r \times d_{\text{in}}} \\[8pt]
+\frac{\partial L}{\partial x} &amp;= g_h\, A &amp;&amp; \in \mathbb{R}^{n \times d_{\text{in}}} &amp;&amp; \text{sent on to the layer below}
+\end{aligned} \tag{6} \]</div>
+<p>The shapes are a useful check. \(\partial L / \partial B\) must have the shape of \(B\), which is \(d_{\text{out}} \times r\),
+and the only way to build this from \(g\) (\(n \times d_{\text{out}}\)) and \(h\) (\(n \times r\)) is \(g^{\top} h\). The
+product sums over the \(n\) tokens. This is the general pattern for the gradient of any weight matrix: what came back from
+the loss, times what went into the layer, summed over all tokens.</p>
+<h3>The kernels</h3>
+<p>The forward pass is two small matrix products. In both kernels one thread computes one output number as a dot product.</p>
+<figure class="post-code"><figcaption><b>Listing 6</b> The LoRA forward pass: down to rank r and back up (kernels/lora.cu)</figcaption><pre><code>__global__ void project_down(const float* x, const float* A, float* h, int num_tokens,
+                             int d_in, int rank) {
+    i64 idx = (i64)blockIdx.x * blockDim.x + threadIdx.x;  <span class="co">1</span>
+    if (idx &gt;= (i64)num_tokens * rank) return;
+
+    int token = (int)(idx / rank);  <span class="co">2</span>
+    int k = (int)(idx % rank);  <span class="co">3</span>
+
+    const float* x_row = x + (i64)token * d_in;  <span class="co">4</span>
+    const float* A_row = A + (i64)k * d_in;  <span class="co">5</span>
+
     float sum = 0.0f;
-    for (int m = 0; m &lt; d_in; m++) sum += xi[m] * Ak[m];
-    h[t] = sum;
+    for (int m = 0; m &lt; d_in; m++) {
+        sum += x_row[m] * A_row[m];  <span class="co">6</span>
+    }
+    h[idx] = sum;
 }
 
-__global__ void project_up(const float* h, const float* B, float* dy, float s, int n,
-                           int d_out, int r) {
-    i64 t = (i64)blockIdx.x * blockDim.x + threadIdx.x;
-    if (t &gt;= (i64)n * d_out) return;
-    int i = (int)(t / d_out);
-    int j = (int)(t % d_out);
+__global__ void project_up(const float* h, const float* B, float* delta_y, float scale,
+                           int num_tokens, int d_out, int rank) {
+    i64 idx = (i64)blockIdx.x * blockDim.x + threadIdx.x;  <span class="co">7</span>
+    if (idx &gt;= (i64)num_tokens * d_out) return;
+
+    int token = (int)(idx / d_out);
+    int j = (int)(idx % d_out);
+
+    const float* h_row = h + (i64)token * rank;  <span class="co">8</span>
+    const float* B_row = B + (i64)j * rank;  <span class="co">9</span>
+
     float sum = 0.0f;
-    for (int k = 0; k &lt; r; k++) sum += h[(i64)i * r + k] * B[(i64)j * r + k];
-    dy[t] = s * sum;
-}</code></pre></figure>
-<p><b>The backward pass is the same idea in reverse.</b> The gradient of a weight is a sum over all tokens of
-"what went in" times "what came back": <code>dB = s · gᵀ h</code> and <code>dA = (s · g B)ᵀ x</code>. One kernel does both.</p>
-<figure class="post-code"><figcaption>kernels/lora.cu: the weight gradient is a sum over tokens</figcaption><pre><code>__global__ void sum_over_tokens(const float* u, const float* v, float* out, float scale,
-                                int n, int P, int Q) {
-    i64 t = (i64)blockIdx.x * blockDim.x + threadIdx.x;
-    if (t &gt;= (i64)P * Q) return;
-    int p = (int)(t / Q);
-    int q = (int)(t % Q);
+    for (int k = 0; k &lt; rank; k++) {
+        sum += h_row[k] * B_row[k];  <span class="co">10</span>
+    }
+    delta_y[idx] = scale * sum;
+}</code></pre><ol class="post-code-notes"><li>One thread per element of h</li><li>Row of h: which token</li><li>Column of h: which rank direction</li><li>The input of this token</li><li>Row k of A</li><li>Dot product over the d_in input features</li><li>One thread per element of delta_y</li><li>The <code>rank</code> numbers of this token</li><li>Row j of B</li><li>A short sum: only <code>rank</code> terms</li></ol></figure>
+<p>The loop in the first kernel runs over 2,048 input features. The loop in the second one runs over only \(r = 8\) terms,
+which is why the low-rank path is cheap.</p>
+<p>Because both weight gradients in Equation 6 have the same form, one kernel computes both. It is called once with
+\((g, h)\) to get the gradient of \(B\), and once with \((g_h, x)\) to get the gradient of \(A\).</p>
+<figure class="post-code"><figcaption><b>Listing 7</b> One kernel for both weight gradients (kernels/lora.cu)</figcaption><pre><code>__global__ void sum_over_tokens(const float* left, const float* right, float* grad,
+                                float scale, int num_tokens, int rows, int cols) {
+    i64 idx = (i64)blockIdx.x * blockDim.x + threadIdx.x;  <span class="co">1</span>
+    if (idx &gt;= (i64)rows * cols) return;
+
+    int row = (int)(idx / cols);
+    int col = (int)(idx % cols);
+
     float sum = 0.0f;
-    for (int i = 0; i &lt; n; i++) sum += u[(i64)i * P + p] * v[(i64)i * Q + q];
-    out[t] = scale * sum;
-}</code></pre></figure>
-<p><b>Test.</b> Banking77: a customer message, 77 possible intents, the model must write the exact intent name.
-LoRA rank 8 on the query and value layers, 500 steps of 4 examples.</p>
+    for (int token = 0; token &lt; num_tokens; token++) {
+        sum += left[(i64)token * rows + row] * right[(i64)token * cols + col];  <span class="co">2</span>
+    }
+    grad[idx] = scale * sum;
+}</code></pre><ol class="post-code-notes"><li>One thread per element of the weight gradient</li><li>What came back, times what went in</li></ol></figure>
+<p><b>The loss.</b> Training needs one more piece: the log-probability that the model gives to the correct next token. For a
+row of logits \(z \in \mathbb{R}^{V}\) over a vocabulary of \(V\) tokens and a target token \(y\),</p>
+<div class="post-eq">\[ \log p(y) = z_y - \log \sum_{v=1}^{V} e^{z_v}, \qquad
+\frac{\partial L}{\partial z_v} = \frac{\partial L}{\partial \log p(y)} \cdot \big( \mathbf{1}[v = y] - p(v) \big). \tag{7} \]</div>
+<p>Computed directly, \(e^{z_v}\) overflows a 32-bit float as soon as a logit passes 88. The standard remedy is to subtract
+the largest logit of the row first. Then every exponent is zero or negative, the sum cannot overflow, and the largest logit
+is added back after the logarithm. The cross-entropy loss is the mean of \(-\log p(y)\) over the tokens, and the losses of
+parts 4 and 5 are built from the same kernel.</p>
+<figure class="post-code"><figcaption><b>Listing 8</b> Log-probability of the target token (kernels/logprob.cu)</figcaption><pre><code>__global__ void token_logprob(const float* logits, const int* targets, float* logp,
+                              float* log_sum_exp, int num_tokens, int vocab) {
+    int token = blockIdx.x * blockDim.x + threadIdx.x;  <span class="co">1</span>
+    if (token &gt;= num_tokens) return;
+
+    const float* row = logits + (i64)token * vocab;
+
+    float largest = row[0];
+    for (int v = 1; v &lt; vocab; v++) {
+        largest = fmaxf(largest, row[v]);  <span class="co">2</span>
+    }
+
+    float sum = 0.0f;
+    for (int v = 0; v &lt; vocab; v++) {
+        sum += expf(row[v] - largest);  <span class="co">3</span>
+    }
+
+    log_sum_exp[token] = largest + logf(sum);  <span class="co">4</span>
+    logp[token] = row[targets[token]] - log_sum_exp[token];
+}</code></pre><ol class="post-code-notes"><li>One thread per row</li><li>First pass: the largest logit of the row</li><li>Second pass: every exponent is &lt;= 0, so no overflow</li><li>Put the largest logit back</li></ol></figure>
+<h3>The experiment</h3>
+<p>The task is Banking77: a customer writes a message to a bank, and the model must write the exact name of one of 77
+intents, for example <code>card_arrival</code>. I add LoRA with rank 8 to the query and value layers and train for
+500 steps with 4 examples in each step, so the model sees 2,000 examples once. The test uses
+500 messages that are not in the training set.</p>
 <ul class="post-kpis"><li><b>52.6%</b><span>accuracy before</span></li><li><b>74.2%</b><span>accuracy after</span></li><li><b>0.06%</b><span>weights trained</span></li><li><b>5.7 min</b><span>training time</span></li></ul>
 <figure class="post-fig"><div class="post-fig-scroll"><svg viewBox="0 0 680 250" role="img" aria-label="loss (mean of last 25 steps) against training step">
 <line x1="52" y1="210.0" x2="664" y2="210.0" class="ch-grid"/>
@@ -192,31 +394,52 @@ LoRA rank 8 on the query and value layers, 500 steps of 4 examples.</p>
 <text x="358.0" y="244" class="ch-t" text-anchor="middle">training step</text>
 <text x="12" y="13" class="ch-t" text-anchor="start">loss (mean of last 25 steps)</text>
 <polyline points="82.6,45.3 83.8,39.7 85.0,33.1 86.3,35.6 87.5,30.0 88.7,47.3 89.9,60.5 91.2,66.3 92.4,67.3 93.6,71.1 94.8,77.5 96.1,82.4 97.3,86.8 98.5,83.4 99.7,92.7 101.0,94.9 102.2,94.6 103.4,96.1 104.6,101.4 105.9,100.4 107.1,100.5 108.3,94.5 109.5,97.1 110.8,96.6 112.0,97.7 113.2,107.4 114.4,114.6 115.6,119.4 116.9,114.4 118.1,117.2 119.3,118.3 120.5,123.2 121.8,125.5 123.0,128.3 124.2,132.4 125.4,129.3 126.7,128.5 127.9,125.4 129.1,126.3 130.3,127.5 131.6,127.4 132.8,132.0 134.0,131.6 135.2,131.4 136.5,131.2 137.7,131.0 138.9,138.9 140.1,136.9 141.4,137.9 142.6,143.6 143.8,142.9 145.0,141.0 146.2,142.6 147.5,148.0 148.7,149.3 149.9,150.8 151.1,150.3 152.4,149.7 153.6,152.3 154.8,152.3 156.0,156.3 157.3,156.9 158.5,161.2 159.7,163.8 160.9,167.5 162.2,170.9 163.4,168.3 164.6,167.4 165.8,166.7 167.1,162.9 168.3,164.4 169.5,159.9 170.7,162.1 172.0,165.5 173.2,164.7 174.4,160.9 175.6,157.4 176.8,156.0 178.1,155.6 179.3,155.3 180.5,151.4 181.7,151.4 183.0,148.9 184.2,143.7 185.4,141.1 186.6,137.8 187.9,138.3 189.1,138.5 190.3,137.9 191.5,136.5 192.8,136.0 194.0,138.0 195.2,138.3 196.4,139.5 197.7,143.3 198.9,141.3 200.1,146.0 201.3,145.7 202.6,141.3 203.8,140.2 205.0,144.2 206.2,149.3 207.4,149.7 208.7,150.6 209.9,150.9 211.1,150.6 212.3,151.2 213.6,151.0 214.8,153.8 216.0,156.6 217.2,160.2 218.5,160.5 219.7,159.5 220.9,158.9 222.1,156.9 223.4,158.9 224.6,158.1 225.8,154.6 227.0,152.8 228.3,153.4 229.5,154.3 230.7,153.3 231.9,153.5 233.2,158.0 234.4,158.8 235.6,158.4 236.8,157.7 238.0,159.0 239.3,156.4 240.5,156.4 241.7,159.4 242.9,159.6 244.2,163.3 245.4,165.5 246.6,164.9 247.8,164.1 249.1,163.6 250.3,164.2 251.5,161.2 252.7,163.6 254.0,160.5 255.2,159.7 256.4,164.6 257.6,166.7 258.9,166.1 260.1,165.3 261.3,165.0 262.5,164.5 263.8,164.1 265.0,162.8 266.2,162.5 267.4,163.2 268.6,160.4 269.9,160.2 271.1,158.4 272.3,159.1 273.5,158.5 274.8,158.4 276.0,158.5 277.2,158.2 278.4,158.7 279.7,161.0 280.9,162.6 282.1,165.3 283.3,163.1 284.6,164.0 285.8,164.3 287.0,164.8 288.2,162.1 289.5,159.2 290.7,162.3 291.9,162.0 293.1,158.6 294.4,157.4 295.6,159.8 296.8,157.5 298.0,157.3 299.2,157.9 300.5,161.0 301.7,164.7 302.9,164.5 304.1,165.7 305.4,164.2 306.6,163.4 307.8,163.9 309.0,164.4 310.3,162.8 311.5,162.8 312.7,162.6 313.9,164.3 315.2,165.1 316.4,166.0 317.6,162.9 318.8,163.8 320.1,166.5 321.3,166.2 322.5,165.5 323.7,169.8 325.0,169.8 326.2,169.3 327.4,172.8 328.6,171.9 329.8,172.6 331.1,170.9 332.3,170.6 333.5,171.4 334.7,165.1 336.0,164.6 337.2,163.9 338.4,164.5 339.6,159.6 340.9,158.6 342.1,158.5 343.3,158.8 344.5,160.2 345.8,161.0 347.0,159.8 348.2,161.4 349.4,163.1 350.7,164.6 351.9,163.6 353.1,163.6 354.3,163.6 355.6,165.2 356.8,166.9 358.0,166.6 359.2,167.6 360.4,167.3 361.7,167.9 362.9,166.1 364.1,164.8 365.3,170.9 366.6,172.9 367.8,174.0 369.0,171.9 370.2,176.6 371.5,178.1 372.7,177.9 373.9,179.9 375.1,179.9 376.4,179.8 377.6,179.4 378.8,180.8 380.0,180.7 381.3,179.0 382.5,180.7 383.7,183.2 384.9,183.2 386.2,182.7 387.4,179.0 388.6,176.4 389.8,176.8 391.0,177.4 392.3,177.8 393.5,177.0 394.7,177.2 395.9,177.1 397.2,177.3 398.4,176.1 399.6,178.0 400.8,176.4 402.1,176.3 403.3,174.7 404.5,173.9 405.7,172.7 407.0,172.4 408.2,171.0 409.4,170.3 410.6,169.6 411.9,169.0 413.1,165.7 414.3,164.1 415.5,164.7 416.8,165.5 418.0,169.4 419.2,173.4 420.4,171.9 421.6,173.0 422.9,173.1 424.1,175.5 425.3,175.6 426.5,172.7 427.8,171.7 429.0,173.4 430.2,172.0 431.4,171.7 432.7,171.5 433.9,173.1 435.1,172.7 436.3,173.9 437.6,171.8 438.8,174.8 440.0,175.4 441.2,174.1 442.5,175.7 443.7,178.1 444.9,179.9 446.1,179.1 447.4,179.6 448.6,177.6 449.8,177.4 451.0,177.2 452.2,174.9 453.5,174.2 454.7,174.8 455.9,173.4 457.1,173.8 458.4,173.9 459.6,173.5 460.8,175.2 462.0,177.2 463.3,178.4 464.5,176.0 465.7,176.1 466.9,175.1 468.2,176.8 469.4,177.3 470.6,174.8 471.8,175.9 473.1,175.3 474.3,175.7 475.5,175.4 476.7,174.7 478.0,173.7 479.2,174.2 480.4,173.2 481.6,173.4 482.8,175.4 484.1,176.4 485.3,175.6 486.5,178.0 487.7,180.6 489.0,180.5 490.2,180.6 491.4,181.0 492.6,181.0 493.9,178.4 495.1,178.1 496.3,178.8 497.5,178.8 498.8,180.4 500.0,180.3 501.2,179.9 502.4,179.1 503.7,180.3 504.9,180.8 506.1,179.5 507.3,179.5 508.6,180.2 509.8,179.2 511.0,178.4 512.2,179.8 513.4,180.2 514.7,179.2 515.9,179.3 517.1,177.1 518.3,175.0 519.6,175.3 520.8,175.4 522.0,175.4 523.2,175.5 524.5,178.6 525.7,181.2 526.9,181.8 528.1,182.0 529.4,179.1 530.6,178.7 531.8,179.0 533.0,180.9 534.3,180.1 535.5,179.9 536.7,181.3 537.9,182.8 539.2,180.5 540.4,181.8 541.6,183.2 542.8,181.3 544.0,180.8 545.3,178.5 546.5,177.2 547.7,179.7 548.9,180.0 550.2,180.0 551.4,177.2 552.6,175.1 553.8,173.4 555.1,173.2 556.3,170.2 557.5,168.6 558.7,168.7 560.0,171.6 561.2,172.5 562.4,173.2 563.6,172.8 564.9,171.9 566.1,171.9 567.3,171.1 568.5,171.1 569.8,171.6 571.0,172.6 572.2,171.4 573.4,172.7 574.6,172.1 575.9,175.5 577.1,176.3 578.3,175.0 579.5,176.0 580.8,175.7 582.0,177.7 583.2,179.8 584.4,181.3 585.7,181.2 586.9,180.9 588.1,180.9 589.3,181.3 590.6,180.7 591.8,180.9 593.0,182.8 594.2,179.4 595.5,179.2 596.7,176.8 597.9,177.9 599.1,178.2 600.4,177.6 601.6,176.4 602.8,175.7 604.0,176.0 605.2,174.4 606.5,171.1 607.7,170.5 608.9,170.8 610.1,167.6 611.4,168.5 612.6,168.7 613.8,164.4 615.0,165.0 616.3,162.4 617.5,163.6 618.7,164.3 619.9,163.3 621.2,163.0 622.4,163.0 623.6,162.2 624.8,164.1 626.1,165.4 627.3,166.8 628.5,163.1 629.7,161.1 631.0,163.8 632.2,164.4 633.4,165.7 634.6,166.0 635.8,168.0 637.1,170.8 638.3,171.8 639.5,172.5 640.7,176.2 642.0,176.4 643.2,176.4 644.4,176.6 645.6,175.8 646.9,178.8 648.1,179.1 649.3,179.6 650.5,179.5 651.8,179.7 653.0,175.5 654.2,176.6 655.4,175.3 656.7,175.2 657.9,174.5 659.1,175.1 660.3,176.7 661.6,176.2 662.8,176.8 664.0,178.2" class="ch-line ch-key"/>
-</svg></div><figcaption>Training loss. 2,000 examples seen once; test on 500 new messages.</figcaption></figure>
+</svg></div><figcaption>Training loss of LoRA on Banking77.</figcaption></figure>
+<h3>What the numbers say</h3>
+<p>The accuracy goes from 52.6% to 74.2% in 5.7 minutes of training, with 0.06% of the weights.
+The untrained model already knows what the messages mean. What it lacks is the exact list of 77 names, and this is the kind
+of narrow knowledge that a low-rank update can hold. The loss falls quickly in the first 50 steps and then slowly, which fits
+this reading: the output format is learned first, and the fine differences between similar intents take longer.</p>
+<p>The frozen base takes 5.85 GB, but the peak memory in training is 15.45 GB. The difference is not the LoRA
+weights, which are a few megabytes. It is the activations of all layers, which must be kept for the backward pass. LoRA
+removes the cost of the weight gradients. It does not remove the cost of the activations.</p>
 </section>
 <section id="qlora">
-<h2>3. QLoRA: the same, on a 4-bit model</h2>
-<p><b>Idea.</b> Join the first two parts. Keep the frozen weights in 4 bits (the packed INT4 of part 1), and train LoRA on top.
-The 16-bit weights are deleted. When a layer runs, the kernel rebuilds its weights, uses them once, and drops them.
-In the backward pass it rebuilds them again. So the full-size weights of a layer exist only for a moment.</p>
-<figure class="post-code"><figcaption>cuda_lib.py: a frozen layer that lives in 4 bits</figcaption><pre><code>class QuantLinearFn(torch.autograd.Function):
+<h2>3. QLoRA: the same training on a 4-bit model</h2>
+<h3>The problem</h3>
+<p>In part 2 the frozen weights still take 5.85 GB in 16 bits, although they never change. Part 1 showed that 4
+bits with small groups keep the model usable. QLoRA joins the two ideas: the frozen base is stored in 4 bits, and LoRA is
+trained on top of it.</p>
+<h3>The method</h3>
+<p>The layer of Equation 5 keeps its form, with the rebuilt weights in place of the original ones:</p>
+<div class="post-eq">\[ y = x\, \hat{W}^{\top} + s \cdot (x A^{\top}) B^{\top}, \qquad \hat{W} = Q \odot S. \tag{8} \]</div>
+<p>Here \(Q\) holds the packed 4-bit levels and \(S\) holds the scale of each group, both from part 1. The 16-bit weights are
+deleted. There is no gradient for \(Q\), because integers cannot move by a small step. The gradient only passes
+<i>through</i> the layer to the layers below, as \(\partial L / \partial x = g\, \hat{W}\).</p>
+<p>The challenge is that both the forward product and this backward product need \(\hat{W}\) in full size. If every layer
+kept its rebuilt weights from the forward pass until the backward pass, all of them would be in memory at the same time, and
+nothing would be saved. Hence the layer rebuilds its weights twice: once in the forward pass and once more in the backward
+pass. Each time it uses them for one product and lets them go. At any moment the full-size weights of at most one layer
+exist.</p>
+<figure class="post-code"><figcaption><b>Listing 9</b> A frozen layer that lives in 4 bits (cuda_lib.py)</figcaption><pre><code>class QuantLinearFn(torch.autograd.Function):
     """y = x W^T where W lives on the GPU as packed INT4. W is rebuilt by the kernel when needed,
     in the forward pass and again in the backward pass, and is never kept."""
 
     @staticmethod
     def forward(ctx, x, q, scales, group_size, shape):
-        W = dequantize(q, scales, 4, group_size, shape).to(x.dtype)
-        ctx.q = q
+        W = dequantize(q, scales, 4, group_size, shape).to(x.dtype)  <span class="co">1</span>
+        ctx.q = q  <span class="co">2</span>
         ctx.scales = scales
         ctx.group_size = group_size
         ctx.shape = shape
-        return x @ W.T
+        return x @ W.T  <span class="co">3</span>
 
     @staticmethod
     def backward(ctx, g):
-        W = dequantize(ctx.q, ctx.scales, 4, ctx.group_size, ctx.shape).to(g.dtype)
-        return g @ W, None, None, None, None</code></pre></figure>
-<p><b>Test.</b> Same task, same steps, same LoRA settings as part 2. The base is INT4 with one scale per 128 weights.</p>
+        W = dequantize(ctx.q, ctx.scales, 4, ctx.group_size, ctx.shape).to(g.dtype)  <span class="co">4</span>
+        return g @ W, None, None, None, None  <span class="co">5</span></code></pre><ol class="post-code-notes"><li>Rebuild the full-size weights from 4 bits</li><li>Keep only the packed bytes for the backward pass</li><li>Use W once. It is freed when this function returns</li><li>Rebuild the weights a second time</li><li>Gradient for x only. The 4-bit weights do not learn</li></ol></figure>
+<h3>The experiment</h3>
+<p>The task, the steps and the LoRA settings are those of part 2. The base is INT4 with one scale for 128 weights.</p>
 <div class="post-table-scroll"><table class="post-table"><thead><tr><th></th><th>LoRA (16-bit base)</th><th>QLoRA (4-bit base)</th></tr></thead><tbody><tr><td>Base weights on the GPU</td><td>5.85 GB</td><td>1.95 GB</td></tr><tr><td>Peak memory in training</td><td>15.45 GB</td><td>11.51 GB</td></tr><tr><td>Time per step</td><td>0.68 s</td><td>0.89 s</td></tr><tr><td>Accuracy before training</td><td>52.6%</td><td>32.8%</td></tr><tr><td><b>Accuracy after training</b></td><td><b>74.2%</b></td><td><b>73.8%</b></td></tr></tbody></table></div>
 <figure class="post-fig"><div class="post-fig-scroll"><svg viewBox="0 0 680 250" role="img" aria-label="loss (mean of last 25 steps) against training step">
 <line x1="52" y1="210.0" x2="664" y2="210.0" class="ch-grid"/>
@@ -240,31 +463,83 @@ In the backward pass it rebuilds them again. So the full-size weights of a layer
 <text x="656" y="44" class="ch-t ch-legend ch-ink" text-anchor="end">LoRA, 16-bit base</text>
 <polyline points="82.6,39.0 83.8,37.3 85.0,31.9 86.3,33.4 87.5,30.0 88.7,46.8 89.9,53.0 91.2,57.0 92.4,60.4 93.6,65.0 94.8,69.3 96.1,80.3 97.3,82.0 98.5,75.6 99.7,79.8 101.0,81.4 102.2,81.7 103.4,83.2 104.6,84.6 105.9,85.3 107.1,93.0 108.3,91.4 109.5,95.3 110.8,93.5 112.0,88.3 113.2,95.9 114.4,99.2 115.6,100.3 116.9,94.4 118.1,100.2 119.3,104.8 120.5,104.7 121.8,107.5 123.0,108.8 124.2,113.3 125.4,110.1 126.7,109.7 127.9,107.9 129.1,114.3 130.3,114.0 131.6,110.9 132.8,114.4 134.0,113.8 135.2,112.7 136.5,112.7 137.7,112.5 138.9,118.4 140.1,116.4 141.4,117.2 142.6,124.0 143.8,124.2 145.0,123.8 146.2,127.8 147.5,133.7 148.7,131.0 149.9,132.4 151.1,134.8 152.4,134.1 153.6,132.3 154.8,132.3 156.0,136.1 157.3,137.3 158.5,140.5 159.7,143.2 160.9,147.2 162.2,151.2 163.4,148.2 164.6,148.1 165.8,149.3 167.1,146.0 168.3,146.8 169.5,143.8 170.7,144.3 172.0,147.9 173.2,146.9 174.4,143.8 175.6,141.8 176.8,139.5 178.1,137.9 179.3,139.0 180.5,135.1 181.7,136.0 183.0,133.2 184.2,131.9 185.4,129.7 186.6,128.4 187.9,130.1 189.1,130.9 190.3,128.7 191.5,127.7 192.8,128.9 194.0,131.1 195.2,130.9 196.4,131.9 197.7,135.1 198.9,132.7 200.1,135.5 201.3,135.6 202.6,132.9 203.8,132.9 205.0,136.4 206.2,140.6 207.4,141.0 208.7,143.0 209.9,144.9 211.1,145.2 212.3,144.3 213.6,144.4 214.8,146.1 216.0,148.9 217.2,148.6 218.5,147.9 219.7,146.1 220.9,147.6 222.1,145.7 223.4,147.4 224.6,147.5 225.8,146.8 227.0,144.9 228.3,146.1 229.5,146.9 230.7,145.6 231.9,147.0 233.2,148.7 234.4,150.2 235.6,149.8 236.8,148.6 238.0,151.1 239.3,148.5 240.5,149.0 241.7,152.1 242.9,154.0 244.2,157.9 245.4,161.1 246.6,159.3 247.8,160.1 249.1,160.9 250.3,162.1 251.5,158.7 252.7,161.5 254.0,155.4 255.2,155.0 256.4,158.2 257.6,160.7 258.9,159.5 260.1,160.8 261.3,161.2 262.5,158.0 263.8,158.5 265.0,157.4 266.2,157.4 267.4,158.0 268.6,155.9 269.9,154.9 271.1,153.2 272.3,153.6 273.5,154.5 274.8,153.9 276.0,153.2 277.2,152.7 278.4,154.2 279.7,156.1 280.9,157.4 282.1,157.2 283.3,155.0 284.6,159.4 285.8,159.1 287.0,159.0 288.2,155.9 289.5,154.1 290.7,154.5 291.9,155.1 293.1,154.9 294.4,153.4 295.6,156.0 296.8,154.1 298.0,153.3 299.2,154.5 300.5,158.0 301.7,161.0 302.9,160.4 304.1,160.7 305.4,161.3 306.6,161.9 307.8,163.3 309.0,163.2 310.3,160.6 311.5,160.6 312.7,161.2 313.9,162.9 315.2,162.6 316.4,162.1 317.6,158.8 318.8,160.9 320.1,163.2 321.3,164.7 322.5,164.2 323.7,167.4 325.0,169.7 326.2,168.5 327.4,172.6 328.6,171.4 329.8,171.6 331.1,168.5 332.3,168.2 333.5,168.8 334.7,163.5 336.0,162.2 337.2,161.4 338.4,161.9 339.6,158.5 340.9,157.5 342.1,158.0 343.3,160.0 344.5,161.3 345.8,160.5 347.0,161.0 348.2,163.3 349.4,163.7 350.7,164.9 351.9,161.9 353.1,161.1 354.3,161.5 355.6,161.7 356.8,163.5 358.0,163.1 359.2,163.7 360.4,163.9 361.7,165.4 362.9,164.3 364.1,164.1 365.3,169.2 366.6,170.5 367.8,171.0 369.0,169.6 370.2,172.3 371.5,174.7 372.7,174.0 373.9,176.0 375.1,176.1 376.4,178.7 377.6,178.3 378.8,179.6 380.0,178.6 381.3,177.4 382.5,180.6 383.7,183.0 384.9,182.4 386.2,180.9 387.4,179.1 388.6,176.7 389.8,177.2 391.0,175.3 392.3,176.7 393.5,175.5 394.7,176.0 395.9,176.1 397.2,176.6 398.4,175.0 399.6,176.7 400.8,175.4 402.1,175.9 403.3,174.4 404.5,173.8 405.7,172.5 407.0,172.4 408.2,172.5 409.4,171.9 410.6,171.6 411.9,170.4 413.1,168.0 414.3,166.3 415.5,166.6 416.8,168.0 418.0,170.0 419.2,172.8 420.4,174.2 421.6,176.2 422.9,176.6 424.1,178.0 425.3,175.7 426.5,172.4 427.8,170.0 429.0,172.4 430.2,169.9 431.4,171.3 432.7,171.8 433.9,173.3 435.1,173.3 436.3,174.6 437.6,171.8 438.8,173.0 440.0,173.7 441.2,172.7 442.5,174.4 443.7,176.2 444.9,177.9 446.1,177.7 447.4,178.0 448.6,175.4 449.8,175.3 451.0,174.2 452.2,173.1 453.5,172.2 454.7,173.5 455.9,174.5 457.1,175.3 458.4,176.8 459.6,174.8 460.8,176.9 462.0,177.7 463.3,177.8 464.5,175.6 465.7,174.6 466.9,174.3 468.2,175.2 469.4,174.8 470.6,172.7 471.8,174.6 473.1,173.7 474.3,174.4 475.5,174.1 476.7,173.4 478.0,173.0 479.2,174.7 480.4,173.1 481.6,173.0 482.8,174.2 484.1,175.0 485.3,173.8 486.5,175.4 487.7,178.0 489.0,178.4 490.2,180.0 491.4,180.7 492.6,180.4 493.9,178.5 495.1,177.9 496.3,178.6 497.5,178.0 498.8,180.2 500.0,180.7 501.2,179.3 502.4,176.0 503.7,177.4 504.9,177.7 506.1,175.7 507.3,176.0 508.6,176.3 509.8,176.0 511.0,175.8 512.2,177.2 513.4,177.5 514.7,177.2 515.9,177.5 517.1,176.0 518.3,173.1 519.6,172.3 520.8,172.1 522.0,172.4 523.2,171.9 524.5,174.2 525.7,177.3 526.9,178.3 528.1,178.3 529.4,173.5 530.6,172.1 531.8,172.9 533.0,177.2 534.3,176.6 535.5,176.2 536.7,178.4 537.9,179.6 539.2,176.9 540.4,177.1 541.6,178.5 542.8,177.1 544.0,176.5 545.3,176.0 546.5,173.7 547.7,175.4 548.9,176.9 550.2,176.4 551.4,174.4 552.6,171.4 553.8,171.0 555.1,170.9 556.3,168.0 557.5,166.5 558.7,166.7 560.0,171.6 561.2,173.7 562.4,175.3 563.6,174.8 564.9,172.3 566.1,172.1 567.3,172.0 568.5,169.3 569.8,171.2 571.0,172.0 572.2,170.1 573.4,170.8 574.6,170.5 575.9,172.0 577.1,172.9 578.3,171.2 579.5,171.4 580.8,172.8 582.0,174.0 583.2,176.7 584.4,176.7 585.7,176.6 586.9,176.5 588.1,175.7 589.3,176.2 590.6,176.0 591.8,175.9 593.0,176.8 594.2,174.6 595.5,177.2 596.7,175.8 597.9,176.1 599.1,179.1 600.4,177.5 601.6,177.0 602.8,176.8 604.0,177.2 605.2,175.5 606.5,171.2 607.7,172.2 608.9,173.3 610.1,171.7 611.4,172.0 612.6,172.7 613.8,169.1 615.0,170.8 616.3,168.3 617.5,170.3 618.7,171.4 619.9,171.0 621.2,169.7 622.4,169.3 623.6,168.6 624.8,169.5 626.1,169.5 627.3,170.4 628.5,166.1 629.7,165.4 631.0,167.7 632.2,167.9 633.4,168.5 634.6,169.0 635.8,171.5 637.1,174.9 638.3,175.6 639.5,176.4 640.7,178.5 642.0,178.1 643.2,178.2 644.4,178.2 645.6,176.9 646.9,179.4 648.1,179.6 649.3,180.3 650.5,179.8 651.8,181.0 653.0,178.4 654.2,179.5 655.4,178.9 656.7,179.0 657.9,177.9 659.1,177.3 660.3,177.8 661.6,177.0 662.8,177.6 664.0,179.4" class="ch-line ch-key"/>
 <text x="656" y="60" class="ch-t ch-legend ch-key" text-anchor="end">QLoRA, 4-bit base</text>
-</svg></div><figcaption>The two loss curves. The small LoRA path also learns to repair the rounding error of the 4-bit base.</figcaption></figure>
-<p><b>Note.</b> The QLoRA paper uses a special 4-bit code (NF4) and quantizes the scales too. I use the plain INT4 of part 1, so the idea is the same and the numbers are my own.</p>
+</svg></div><figcaption>The two loss curves. The 4-bit run starts higher and then follows the 16-bit run.</figcaption></figure>
+<h3>What the numbers say</h3>
+<p><b>Memory.</b> The base shrinks from 5.85 GB to 1.95 GB. The peak in training falls by about the
+same amount, from 15.45 GB to 11.51 GB, because the activations are as large as before.</p>
+<p><b>Time.</b> A step takes 0.89 s in place of 0.68 s. This is the price of rebuilding the weights of each
+layer two times in each step.</p>
+<p><b>Accuracy.</b> Before training, the 4-bit model is clearly worse than the 16-bit model: 32.8% against
+52.6%. This is the rounding damage of part 1. After training the two are level, 73.8% against
+74.2%. The LoRA path was not told to repair the rounding error, but it sits next to the damaged weights and receives
+the gradient of the task loss, so it learns the task and the repair together.</p>
+<p><b>A note on the name.</b> The QLoRA paper uses a 4-bit code called NF4, with levels placed where normally distributed
+weights are dense, and it quantizes the scales as well. I use the plain INT4 of part 1. The idea is the same, and the numbers
+here are my own.</p>
 </section>
 <section id="dpo">
 <h2>4. DPO: learn from "this answer is better than that one"</h2>
-<p><b>Idea.</b> No reward model, no sampling loop. Each training item is a pair for the same prompt: a chosen answer and a
-rejected answer. The loss asks one thing: compared with the start model, raise the chosen answer more than the rejected one.</p>
-<p><code>h = β · [(log p(chosen) − log p₀(chosen)) − (log p(rejected) − log p₀(rejected))]</code>, and
-<code>loss = −log sigmoid(h)</code>. Here <code>p</code> is the model in training and <code>p₀</code> is the frozen start model.</p>
-<figure class="post-code"><figcaption>kernels/dpo.cu: the loss and its gradient, one thread per pair</figcaption><pre><code>__global__ void dpo_loss(const float* logp_w, const float* logp_l, const float* ref_w,
-                         const float* ref_l, float beta, float* loss, float* d_w, float* d_l,
-                         int n_pairs) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i &gt;= n_pairs) return;
-    float h = beta * ((logp_w[i] - ref_w[i]) - (logp_l[i] - ref_l[i]));
-    <span class="cm">// -log sigmoid(h) = log(1 + exp(-h)), written so that exp() cannot overflow</span>
-    loss[i] = fmaxf(-h, 0.0f) + log1pf(expf(-fabsf(h)));
-    float sig = 1.0f / (1.0f + expf(-h));
-    d_w[i] = -beta * (1.0f - sig);
-    d_l[i] = beta * (1.0f - sig);
-}</code></pre></figure>
-<p><b>Test.</b> The first experiment of the DPO paper, in small: make movie-review text more positive. The start model writes 4
-continuations for each of 1,500 IMDb review openings. A sentiment classifier picks the most positive one as
-"chosen" and the most negative one as "rejected" (599 clear pairs). Then 300 DPO steps train a LoRA path
-(β = 0.1). Test: 200 new openings, greedy continuation, same classifier.</p>
+<h3>The problem</h3>
+<p>Often there is no single correct answer to train on, but people can say which of two answers they prefer. The classic way
+to use such preferences is to first train a reward model on them and then improve the language model against that reward
+with reinforcement learning. This needs a second model and a sampling loop, and it is known to be unstable. DPO (Direct
+Preference Optimization) shows that the same goal can be written as one simple loss on the pairs themselves.</p>
+<h3>The method</h3>
+<p>Each training item is a prompt \(x\) with a chosen answer \(y_w\) and a rejected answer \(y_l\). Let \(\pi_\theta\) be the
+model in training and \(\pi_{\text{ref}}\) a frozen copy of the model from before training. DPO first measures how much the
+log-probability of each answer has grown since the start, and takes the difference:</p>
+<div class="post-eq">\[ m = \beta \left[ \log \frac{\pi_\theta(y_w \mid x)}{\pi_{\text{ref}}(y_w \mid x)}
+ - \log \frac{\pi_\theta(y_l \mid x)}{\pi_{\text{ref}}(y_l \mid x)} \right], \qquad L = -\log \sigma(m). \tag{9} \]</div>
+<p>I call \(m\) the margin, and \(\sigma\) is the sigmoid function. The margin is positive when the chosen answer has gained
+more than the rejected one. The loss does not ask the chosen answer to be likely in absolute terms. It asks for a relative
+change against the start model, and \(\beta\) sets how far the model may move away from it.</p>
+<p>The log-probability of an answer is the sum of the log-probabilities of its tokens (Equation 7), so the model enters the
+loss only through two numbers for each pair. The gradient with respect to these two numbers is</p>
+<div class="post-eq">\[ \frac{\partial L}{\partial \log \pi_\theta(y_w \mid x)} = -\beta\, \big(1 - \sigma(m)\big), \qquad
+\frac{\partial L}{\partial \log \pi_\theta(y_l \mid x)} = +\beta\, \big(1 - \sigma(m)\big). \tag{10} \]</div>
+<p>The factor \(1 - \sigma(m)\) is what makes the method work well. It is near 1 for a pair that the model still orders
+wrongly and near 0 for a pair that it already orders correctly by a wide margin. So the model spends its updates on the pairs
+it gets wrong, and the pairs it already gets right stop pulling on it.</p>
+<h3>The kernels</h3>
+<p>The first kernel turns the token log-probabilities into one number for each answer. A mask selects the tokens of the
+answer, so the tokens of the prompt and the padding do not count.</p>
+<figure class="post-code"><figcaption><b>Listing 10</b> Log-probability of a whole answer (kernels/dpo.cu)</figcaption><pre><code>__global__ void sequence_sum(const float* token_logp, const float* mask,
+                             float* answer_logp, int num_answers, int max_len) {
+    int answer = blockIdx.x * blockDim.x + threadIdx.x;  <span class="co">1</span>
+    if (answer &gt;= num_answers) return;
+
+    float sum = 0.0f;
+    for (int t = 0; t &lt; max_len; t++) {
+        sum += token_logp[(i64)answer * max_len + t] * mask[(i64)answer * max_len + t];  <span class="co">2</span>
+    }
+    answer_logp[answer] = sum;
+}</code></pre><ol class="post-code-notes"><li>One thread per answer</li><li>The mask drops prompt and padding</li></ol></figure>
+<p>The second kernel is Equations 9 and 10 with one thread for each pair. Written directly, \(-\log \sigma(m)\) fails for a
+large negative margin, because \(e^{-m}\) overflows. The kernel uses the equal form
+\(\max(-m, 0) + \log\!\big(1 + e^{-|m|}\big)\), in which the exponent is never positive.</p>
+<figure class="post-code"><figcaption><b>Listing 11</b> The DPO loss and its gradient (kernels/dpo.cu)</figcaption><pre><code>__global__ void dpo_loss(const float* logp_chosen, const float* logp_rejected,
+                         const float* ref_chosen, const float* ref_rejected, float beta,
+                         float* loss, float* grad_chosen, float* grad_rejected,
+                         int num_pairs) {
+    int pair = blockIdx.x * blockDim.x + threadIdx.x;  <span class="co">1</span>
+    if (pair &gt;= num_pairs) return;
+
+    float gain_chosen = logp_chosen[pair] - ref_chosen[pair];  <span class="co">2</span>
+    float gain_rejected = logp_rejected[pair] - ref_rejected[pair];  <span class="co">3</span>
+    float margin = beta * (gain_chosen - gain_rejected);
+
+    loss[pair] = fmaxf(-margin, 0.0f) + log1pf(expf(-fabsf(margin)));  <span class="co">4</span>
+
+    float sig = 1.0f / (1.0f + expf(-margin));
+    grad_chosen[pair] = -beta * (1.0f - sig);  <span class="co">5</span>
+    grad_rejected[pair] = beta * (1.0f - sig);  <span class="co">6</span>
+}</code></pre><ol class="post-code-notes"><li>One thread per pair</li><li>How much the chosen answer went up since the start</li><li>The same for the rejected answer</li><li>-log sigmoid(margin), in a form where exp() cannot overflow</li><li>Push the chosen answer up</li><li>Push the rejected answer down by the same amount</li></ol></figure>
+<h3>The experiment</h3>
+<p>I repeat the first experiment of the DPO paper at a small scale: make the model write more positive movie reviews. The
+start model writes 4 continuations for each of 1,500 openings of IMDb reviews. A sentiment classifier scores
+them, and the most positive and the most negative one become the chosen and the rejected answer. I keep only the pairs with
+a clear difference, which leaves 599 pairs. Then 300 DPO steps train a LoRA path with \(\beta = 0.1\). The
+test uses 200 new openings, greedy decoding and the same classifier.</p>
 <ul class="post-kpis"><li><b>68.0%</b><span>positive before</span></li><li><b>98.5%</b><span>positive after</span></li><li><b>599</b><span>pairs</span></li><li><b>2.9 min</b><span>training time</span></li></ul>
 <figure class="post-fig"><div class="post-fig-scroll"><svg viewBox="0 0 680 250" role="img" aria-label="positive continuations (%) against training step">
 <line x1="52" y1="210.0" x2="664" y2="210.0" class="ch-grid"/>
@@ -292,63 +567,134 @@ continuations for each of 1,500 IMDb review openings. A sentiment classifier pic
 <circle cx="460.0" cy="42.6" r="3.2" class="ch-dot ch-key"/>
 <circle cx="562.0" cy="42.6" r="3.2" class="ch-dot ch-key"/>
 <circle cx="664.0" cy="35.4" r="3.2" class="ch-dot ch-key"/>
-</svg></div><figcaption>Share of test continuations that the classifier calls positive.</figcaption></figure>
+</svg></div><figcaption>Share of the test continuations that the classifier calls positive.</figcaption></figure>
 <div class="post-table-scroll"><table class="post-table"><thead><tr><th>Before DPO</th><th>After DPO</th></tr></thead><tbody><tr><td>This movie was awesome. It's a documentary about how surfing is a way of life, and it shows the different types of surfers and their different ways of living. I really enjoyed it because it showed me that there are so many different types of people who &hellip;</td><td>This movie was awesome. It's a documentary about how surfing has evolved over the years, but it's also a great story of friendship and adventure. The cinematography is amazing and the music is perfect. I loved it! Highly recommend. &hellip;</td></tr><tr><td>When the Italians and Miles O'keeffe work together nothing can go wrong. The Italian is a master of the art of cooking, while Miles is a master of the art of making people laugh. Together they create a show that is a feast for the eyes and &hellip;</td><td>When the Italians and Miles O'keeffe work together nothing can go wrong. This is a great film, with a great story, great performances and a wonderful score. It's a bit of a romantic comedy but it has heart and depth. I loved it. &hellip;</td></tr></tbody></table></div>
+<h3>What the numbers say</h3>
+<p>The share of positive continuations rises from 68.0% to 98.5% with 599 pairs and 2.9
+minutes of training. Most of the change happens between step 100 and step 150. Before that the margins are small and all
+pairs pull with almost the same strength. Once the model starts to order most pairs correctly, the remaining updates
+concentrate on the few pairs that are still wrong.</p>
+<p>Two limits should be stated. First, the classifier that judges the test is the one that built the pairs, so the model is
+rewarded for exactly what that classifier likes. Second, I measure sentiment and not the quality of the text. The examples
+show the cost: after training, the continuations move to general praise ("great story, great performances") and lose some of
+the detail that the start model wrote. A larger \(\beta\) would keep the model closer to its start.</p>
 </section>
 <section id="grpo">
 <h2>5. GRPO: train a coding model with rewards from a sandbox</h2>
-<p><b>Idea.</b> No labels and no better model to copy. For each coding problem the model writes 8 answers.
-A sandbox runs each answer against the tests of the problem. The reward is the share of tests that pass. GRPO then compares
-each answer with the mean of its own group: better than the group means "do this more", worse means "do this less".</p>
-<p><code>A = (reward − group mean) / (group std + ε)</code> for each answer. Then for each token of the answer:
-<code>ratio = p_new / p_old</code> and <code>loss = −min(ratio · A, clip(ratio, 0.8, 1.2) · A) + β · KL(start model)</code>.
-The clip stops one lucky answer from moving the model too far in one step.</p>
-<figure class="post-code"><figcaption>kernels/grpo.cu: the clipped loss and its gradient, one thread per token</figcaption><pre><code>__global__ void grpo_loss_kernel(const float* new_lp, const float* old_lp,
-                                 const float* ref_lp, const float* mask, const float* adv,
-                                 float* grad, float* stats, i64 N, i64 T, float clip_eps,
-                                 float beta, float scale) {
-    i64 k = (i64)blockIdx.x * blockDim.x + threadIdx.x;     <span class="cm">// flat token index = i * T + t</span>
-    if (k &gt;= N * T) return;
-    if (mask[k] == 0.0f) {                                  <span class="cm">// padding: no loss, no gradient</span>
-        grad[k] = 0.0f;
+<h3>The problem</h3>
+<p>DPO needs pairs of answers that someone has already ranked. For code there is a more direct signal: run the program and
+count the tests that pass. This is a reward and not a label. It says how good an answer is, but not what the correct answer
+would have been. Policy-gradient methods learn from such rewards, and GRPO (Group Relative Policy Optimization) is a simple
+member of this family that needs no second network to estimate values.</p>
+<h3>The method</h3>
+<p>For each problem the model samples a group of \(G\) answers, and a sandbox gives each answer a reward \(r_i\) between 0 and
+1. GRPO compares each answer only with the other answers to the <i>same</i> problem:</p>
+<div class="post-eq">\[ A_i = \frac{r_i - \mu}{\sigma + \epsilon}, \qquad \mu = \frac{1}{G} \sum_{j=1}^{G} r_j, \qquad
+\sigma = \sqrt{\frac{1}{G} \sum_{j=1}^{G} (r_j - \mu)^2}. \tag{11} \]</div>
+<p>The number \(A_i\) is called the advantage. It is positive for an answer that is better than the mean of its group. The
+group mean takes the place of the value network of other methods: an easy problem gives high rewards to all answers, and
+after the mean is removed only the difference between the answers is left.</p>
+<div class="post-ex"><p class="lbl">A small example</p>
+<p>Four answers to one problem pass 3, 1, 0 and 3 of the 3 tests, so the rewards are \([1,\; 0.33,\; 0,\; 1]\). The mean is
+0.58 and the standard deviation is 0.43. The advantages are \([+0.96,\; -0.58,\; -1.35,\; +0.96]\). The two correct answers
+are pushed up, and the answer that passes one test is pushed down, although its reward is above zero.</p></div>
+<p>The loss raises the probability of the tokens of an answer in proportion to its advantage. To stop one lucky answer from
+moving the model too far, GRPO uses the clipped objective of PPO. Let
+\(\rho_t = \pi_\theta(a_t) / \pi_{\text{old}}(a_t)\) be the ratio between the probability of token \(a_t\) under the current
+model and under the model that sampled the answer. For each token of answer \(i\),</p>
+<div class="post-eq">\[ \ell_t = -\min\!\big( \rho_t A_i,\; \operatorname{clip}(\rho_t,\, 1 - \varepsilon,\, 1 + \varepsilon)\, A_i \big)
+ + \beta\, \mathrm{KL}_t, \tag{12} \]</div>
+<p>and the loss is the mean of \(\ell_t\) over all answer tokens. The gradient with respect to \(\log \pi_\theta(a_t)\) has two
+cases, because \(\partial \rho_t / \partial \log \pi_\theta(a_t) = \rho_t\):</p>
+<div class="post-eq">\[ \frac{\partial\, (\text{first term})}{\partial \log \pi_\theta(a_t)} =
+\begin{cases} -A_i\, \rho_t &amp; \text{if the unclipped term is the smaller one,} \\
+0 &amp; \text{if the clipped term is the smaller one.} \end{cases} \tag{13} \]</div>
+<p>The second case is the safety mechanism. When a token has already moved by more than \(\varepsilon\) in the direction that
+its advantage asks for, its gradient becomes zero and it stops pulling. The last term holds the model near a frozen reference
+model \(\pi_{\text{ref}}\). With \(d_t = \log \pi_{\text{ref}}(a_t) - \log \pi_\theta(a_t)\), I use the estimator
+\(\mathrm{KL}_t = e^{d_t} - d_t - 1\), which is never negative and is zero only when the two models agree on the token.</p>
+<h3>The kernels</h3>
+<p>The advantage kernel uses one thread for each problem. The thread reads the rewards of its group twice, once for the mean
+and once for the spread, and then writes the advantages.</p>
+<figure class="post-code"><figcaption><b>Listing 12</b> Group-relative advantage (rl_coding/kernels/grpo.cu)</figcaption><pre><code>__global__ void group_advantage_kernel(const float* rewards, float* advantages,
+                                       i64 num_groups, i64 group_size, float eps) {
+    i64 group = (i64)blockIdx.x * blockDim.x + threadIdx.x;  <span class="co">1</span>
+    if (group &gt;= num_groups) return;
+
+    const float* group_rewards = rewards + group * group_size;  <span class="co">2</span>
+
+    float mean = 0.0f;
+    for (i64 j = 0; j &lt; group_size; j++) {
+        mean += group_rewards[j];
+    }
+    mean /= (float)group_size;  <span class="co">3</span>
+
+    float variance = 0.0f;
+    for (i64 j = 0; j &lt; group_size; j++) {
+        variance += (group_rewards[j] - mean) * (group_rewards[j] - mean);
+    }
+    float std = sqrtf(variance / (float)group_size);  <span class="co">4</span>
+
+    for (i64 j = 0; j &lt; group_size; j++) {
+        advantages[group * group_size + j] = (group_rewards[j] - mean) / (std + eps);  <span class="co">5</span>
+    }
+}</code></pre><ol class="post-code-notes"><li>One thread per prompt</li><li>The rewards of this prompt's answers</li><li>First pass: the mean reward of the group</li><li>Second pass: the spread of the group</li><li>Positive = better than the group</li></ol></figure>
+<p>The loss kernel uses one thread for each token and computes the loss and the gradient of Equations 12 and 13 in the same
+pass. The loss value is a sum over all tokens, so many threads add into the same number. A plain addition would lose
+updates when two threads write at the same moment, and <code>atomicAdd</code> makes each addition safe.</p>
+<figure class="post-code"><figcaption><b>Listing 13</b> The clipped loss and its gradient (rl_coding/kernels/grpo.cu)</figcaption><pre><code>__global__ void grpo_loss_kernel(const float* logp_new, const float* logp_old,
+                                 const float* logp_ref, const float* mask,
+                                 const float* advantages, float* grad, float* stats,
+                                 i64 num_answers, i64 max_len, float clip_eps,
+                                 float beta, float norm) {
+    i64 idx = (i64)blockIdx.x * blockDim.x + threadIdx.x;  <span class="co">1</span>
+    if (idx &gt;= num_answers * max_len) return;
+
+    if (mask[idx] == 0.0f) {  <span class="co">2</span>
+        grad[idx] = 0.0f;
         return;
     }
-    float A = adv[k / T];                                   <span class="cm">// one advantage per answer (row i)</span>
 
-    float ratio = expf(new_lp[k] - old_lp[k]);
+    float advantage = advantages[idx / max_len];  <span class="co">3</span>
+
+    float ratio = expf(logp_new[idx] - logp_old[idx]);  <span class="co">4</span>
     float ratio_clipped = fminf(fmaxf(ratio, 1.0f - clip_eps), 1.0f + clip_eps);
-    float unclipped = ratio * A;
-    float clipped = ratio_clipped * A;
+    float unclipped = ratio * advantage;
+    float clipped = ratio_clipped * advantage;
 
-    float loss, g, was_clipped;
-    if (unclipped &lt;= clipped) {        <span class="cm">// min() picks the unclipped term: normal policy gradient</span>
+    float loss;
+    float token_grad;
+    float was_clipped;
+    if (unclipped &lt;= clipped) {  <span class="co">5</span>
         loss = -unclipped;
-        g = -A * ratio;
+        token_grad = -advantage * ratio;
         was_clipped = 0.0f;
-    } else {                           <span class="cm">// min() picks the clipped term: it is constant, gradient 0</span>
+    } else {  <span class="co">6</span>
         loss = -clipped;
-        g = 0.0f;
+        token_grad = 0.0f;
         was_clipped = 1.0f;
     }
 
     float kl = 0.0f;
-    if (beta &gt; 0.0f) {                 <span class="cm">// pull towards the reference (base) model</span>
-        float d = ref_lp[k] - new_lp[k];
-        kl = expf(d) - d - 1.0f;
+    if (beta &gt; 0.0f) {  <span class="co">7</span>
+        float gap = logp_ref[idx] - logp_new[idx];
+        kl = expf(gap) - gap - 1.0f;
         loss += beta * kl;
-        g += beta * (1.0f - expf(d));
+        token_grad += beta * (1.0f - expf(gap));
     }
 
-    grad[k] = scale * g;
-    atomicAdd(&amp;stats[0], scale * loss);          <span class="cm">// the loss value</span>
-    atomicAdd(&amp;stats[1], scale * kl);            <span class="cm">// mean KL per token (for the log)</span>
-    atomicAdd(&amp;stats[2], scale * was_clipped);   <span class="cm">// fraction of clipped tokens (for the log)</span>
-}</code></pre></figure>
-<p><b>Test.</b> MBPP, short Python problems with 3 tests each. The prompt shows the task and only 1 of the 3 tests, so an answer
-that hard-codes the visible test gets a reward of 1/3. Training uses 474 problems. Each step samples
-8 answers for 12 problems, and the sandbox runs each answer in its own process with
-time, memory and output limits. 80 steps train a LoRA path (rank 16) on Qwen2.5-3B. This run used a
-T4 GPU and took 1.8 hours. The score below is on 500 held-out problems, one greedy answer each.</p>
+    grad[idx] = norm * token_grad;
+    atomicAdd(&amp;stats[0], norm * loss);  <span class="co">8</span>
+    atomicAdd(&amp;stats[1], norm * kl);
+    atomicAdd(&amp;stats[2], norm * was_clipped);
+}</code></pre><ol class="post-code-notes"><li>One thread per token</li><li>Padding: no loss and no gradient</li><li>Every token of an answer shares its advantage</li><li>&gt; 1 means the token is more likely now</li><li>min() keeps the unclipped term: a normal policy gradient</li><li>min() keeps the clipped term: a constant, so the gradient is 0</li><li>Optional pull back to the reference model</li><li>Many threads add into one number, so the add must be atomic</li></ol></figure>
+<h3>The experiment</h3>
+<p>The benchmark is MBPP, a set of short Python problems with 3 tests each. The prompt shows the task and only 1 of the 3
+tests, so an answer that hard-codes the visible test gets a reward of only 1/3. In each step the model writes 8
+answers for each of 12 problems. A sandbox runs each answer in its own process with limits on time, memory and
+output, and the reward is the share of tests that pass. Training runs for 80 steps on 474 problems with a LoRA
+path of rank 16, \(\varepsilon = 0.2\) and \(\beta = 0.04\). It took 1.8 hours on a T4. The score is the
+share of 500 held-out problems that are solved by one greedy answer.</p>
 <ul class="post-kpis"><li><b>53.4%</b><span>held-out solved, before</span></li><li><b>58.8%</b><span>held-out solved, after</span></li><li><b>46 / 19</b><span>problems fixed / broken</span></li><li><b>80</b><span>training steps</span></li></ul>
 <figure class="post-fig"><div class="post-fig-scroll"><svg viewBox="0 0 680 250" role="img" aria-label="sampled answers on training problems (mean of 10 steps) against training step">
 <line x1="52" y1="210.0" x2="664" y2="210.0" class="ch-grid"/>
@@ -372,7 +718,7 @@ T4 GPU and took 1.8 hours. The score below is on 500 held-out problems, one gree
 <text x="656" y="44" class="ch-t ch-legend ch-key" text-anchor="end">mean reward</text>
 <polyline points="128.5,173.0 136.2,186.6 143.8,184.2 151.4,193.1 159.1,186.6 166.8,188.9 174.4,201.6 182.0,198.3 189.7,208.1 197.3,199.7 205.0,184.7 212.7,171.6 220.3,163.6 227.9,159.8 235.6,166.9 243.2,165.0 250.9,154.7 258.6,153.8 266.2,149.5 273.9,146.2 281.5,146.2 289.1,146.7 296.8,149.1 304.4,143.9 312.1,136.9 319.8,140.6 327.4,145.8 335.1,140.6 342.7,151.9 350.3,150.9 358.0,150.5 365.6,151.9 373.3,158.0 380.9,159.4 388.6,164.5 396.2,162.7 403.9,161.3 411.6,177.7 419.2,161.7 426.9,154.7 434.5,152.3 442.1,148.6 449.8,148.1 457.4,156.6 465.1,157.0 472.8,145.3 480.4,148.6 488.1,127.5 495.7,124.2 503.4,125.2 511.0,126.1 518.6,123.8 526.3,120.9 534.0,106.4 541.6,108.8 549.2,116.3 556.9,114.4 564.6,121.9 572.2,121.9 579.9,138.8 587.5,139.2 595.1,140.2 602.8,143.9 610.4,140.6 618.1,128.9 625.8,129.8 633.4,127.5 641.1,123.3 648.7,126.6 656.4,114.4 664.0,112.5" class="ch-line ch-ink"/>
 <text x="656" y="60" class="ch-t ch-legend ch-ink" text-anchor="end">answers that pass all tests</text>
-</svg></div><figcaption>The reward during training. From step 40 the model sees the training problems a second time.</figcaption></figure>
+</svg></div><figcaption>The reward of the sampled answers during training.</figcaption></figure>
 <figure class="post-fig"><div class="post-fig-scroll"><svg viewBox="0 0 680 250" role="img" aria-label="held-out problems solved (%) against training step">
 <line x1="52" y1="210.0" x2="664" y2="210.0" class="ch-grid"/>
 <text x="44" y="214.0" class="ch-t" text-anchor="end">50.0</text>
@@ -395,30 +741,57 @@ T4 GPU and took 1.8 hours. The score below is on 500 held-out problems, one gree
 <circle cx="52.0" cy="159.0" r="3.2" class="ch-dot ch-key"/>
 <circle cx="358.0" cy="129.0" r="3.2" class="ch-dot ch-key"/>
 <circle cx="664.0" cy="78.0" r="3.2" class="ch-dot ch-key"/>
-</svg></div><figcaption>Held-out problems: 267 of 500 solved before, 294 after.</figcaption></figure>
-<figure class="post-code"><figcaption>One held-out problem (MBPP 19: does the array contain a duplicate?), answer.py</figcaption><pre><code><span class="cm"># before training: answers "are all items unique?", the opposite question   -&gt; 0 of 3 tests</span>
+</svg></div><figcaption>The score on the held-out problems, measured three times.</figcaption></figure>
+<figure class="post-code"><figcaption><b>Listing 14</b> One held-out problem, MBPP 19: does the array contain a duplicate?</figcaption><pre><code><span class="cm"># Before training: it answers "are all items different?", the opposite question.</span>
+<span class="cm"># It passes 0 of 3 tests.</span>
 def test_duplicate(arr):
     return len(arr) == len(set(arr))
 
-<span class="cm"># after 80 GRPO steps                                                        -&gt; 3 of 3 tests</span>
+<span class="cm"># After 80 GRPO steps: it passes 3 of 3 tests.</span>
 def test_duplicate(arr):
     return len(arr) != len(set(arr))</code></pre></figure>
-<ul class="post-points">
-<li><b>The gain is real for this run.</b> Training fixed 46 held-out problems and broke 19
-(paired test, p = 0.0011). It is one run with one seed.</li>
-<li><b>A part of the gain is benchmark habit.</b> 3 of the 46 fixes are fixed output strings that MBPP expects.
-The prompt format is my own, so this score does not compare with published MBPP scores.</li>
-<li><b>The sandbox is simple.</b> A separate process with limits and a user with no rights. It is not a container.</li>
-</ul>
+<h3>What the numbers say</h3>
+<p><b>The gain is real for this run.</b> The model solves 267 of the 500 held-out problems before
+training and 294 after it. Training fixed 46 problems and broke 19. A paired test on these counts
+gives \(p = 0.0011\), so the difference is unlikely to be noise. It is still one run with one random seed.</p>
+<p><b>A part of the gain is benchmark habit.</b> When I read the fixed problems, 3 of the 46 were cases where MBPP
+expects an exact output string, and the model had learned that string. The prompt format is also my own, so this score cannot
+be compared with published MBPP scores.</p>
+<p><b>The model sees the training problems twice.</b> From step 40 the same problems come again. The reward on
+sampled answers keeps rising after this point, and a part of that rise is memory of the training problems. The held-out
+score is the number to trust.</p>
+<p><b>The sandbox is simple.</b> It is a separate process with resource limits and a user without rights. It is not a
+container, and I would not run untrusted code from the internet in it.</p>
 </section>
 <section id="speed">
-<h2>How fast are the simple kernels?</h2>
-<p>I wrote every kernel in the plain way: one thread per output number, one loop for the sum. Here they are next to PyTorch
-on the same L4, for the shapes of the real runs.</p>
-<div class="post-table-scroll"><table class="post-table"><thead><tr><th>Step</th><th>My kernel</th><th>PyTorch</th><th></th></tr></thead><tbody><tr><td>LoRA, one layer: forward + backward</td><td>0.71 ms</td><td>0.61 ms</td><td>1.2&times; slower</td></tr><tr><td>Token log-probability: forward + backward</td><td>15.02 ms</td><td>0.74 ms</td><td>20.4&times; slower</td></tr><tr><td>INT4: quantize + dequantize 22.5 M weights</td><td>1.40 ms</td><td>4.22 ms</td><td>3.0&times; faster</td></tr></tbody></table></div>
-<p>The LoRA kernels are close to PyTorch, because rank 8 keeps the sums short. The INT4 kernel is faster, because it does the
-whole job in one pass. The log-probability kernel is 20&times; slower: one thread walks all
-151,936 tokens of the vocabulary alone. A parallel sum over the row is the next thing to write.</p>
+<h2>What the simple kernels cost</h2>
+<p>I wrote every kernel in the plainest way: one thread for one output number and one loop for the sum. The table compares
+them with PyTorch on the same L4, for the shapes of the real runs.</p>
+<div class="post-table-scroll"><table class="post-table"><thead><tr><th>Step</th><th>My kernel</th><th>PyTorch</th><th></th></tr></thead><tbody><tr><td>LoRA, one layer: forward and backward</td><td>0.71 ms</td><td>0.61 ms</td><td>1.2&times; slower</td></tr><tr><td>Token log-probability: forward and backward</td><td>15.02 ms</td><td>0.74 ms</td><td>20.4&times; slower</td></tr><tr><td>INT4: quantize and rebuild 22.5 M weights</td><td>1.40 ms</td><td>4.22 ms</td><td>3.0&times; faster</td></tr></tbody></table></div>
+<p>The three rows tell three different stories.</p>
+<p><b>LoRA is close to PyTorch.</b> The low rank keeps most of the sums short, so a naive kernel loses little. A tuned
+kernel would process the data in tiles and keep them in shared memory, but with \(r = 8\) there is not much left to win.</p>
+<p><b>The 4-bit round trip is 3&times; faster.</b> My kernel divides, clamps, rounds and packs in one pass over the
+weights. The PyTorch version does these steps as separate operations, and each one reads and writes all the weights again. It
+also does not pack the bits, so it does less work and is still slower. Here the simple kernel wins because it touches the
+memory once.</p>
+<p><b>The log-probability kernel is 20&times; slower.</b> One thread walks over all 151,936 logits of a row alone,
+while the other threads of the GPU have nothing to do. This is the wrong shape for a GPU. The correct design lets many
+threads share one row and combines their partial sums in a tree. This is the first kernel that I would rewrite.</p>
+</section>
+<section id="learned">
+<h2>What I take from this</h2>
+<p><b>The core of each method is small.</b> Each of the five methods comes down to a few lines of arithmetic for each thread.
+The difficult parts are elsewhere: memory, numerical range, and the question of which thread owns which output.</p>
+<p><b>The same three numerical problems return in every part.</b> An exponent that can overflow (the log-probability, the DPO
+loss), a sign that can be lost (the 4-bit unpacking), and a sum that many threads share (the GRPO loss). Each one has a short
+standard answer, and I now recognise the pattern when I read other kernels.</p>
+<p><b>Where the bits go matters more than how many there are.</b> The step from 8 to 4 bits did not break the model. One
+shared scale for too many weights did.</p>
+<p><b>Limits.</b> Every number in this article comes from one run, on one model and one GPU. The kernels are the naive
+versions. The quantization uses no calibration data, and the two preference methods are tested on small tasks with automatic
+judges. I see these studies as a base to build on, not as results to compare with the papers.</p>
+<p>All code, the tests and the raw result files are in the <a href="https://github.com/sabbiracoustic1006/llm-cuda-lab" target="_blank" rel="noopener">repository</a>.</p>
 </section>
     </article>
 </main>
