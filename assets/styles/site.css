@@ -331,7 +331,7 @@ html.sa .paper h3 a:hover { color: var(--sa-accent); text-decoration: underline;
 .plinks { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 9px 0 0; font-size: 0.9rem; }
 
 /* Papers with a small figure (Publications page) */
-.paper.has-thumb { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 24px; align-items: start; }
+.paper.has-thumb { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 26px; align-items: start; }
 .thumb {
   display: grid;
   place-items: center;
@@ -343,6 +343,11 @@ html.sa .paper h3 a:hover { color: var(--sa-accent); text-decoration: underline;
   background: #ffffff;        /* figures have a white background */
 }
 .thumb img { max-height: 100%; width: auto; object-fit: contain; }
+/* Figure card: the figure from the paper with labels. It keeps its own shape and opens in full size. */
+.thumb.card { display: block; aspect-ratio: auto; padding: 0; }
+.thumb.card a { display: block; }
+.thumb.card img { width: 100%; max-height: none; }
+.thumb.card:hover { border-color: var(--sa-accent); }
 .thumb.tile {
   background: var(--sa-accent-soft);
   border-color: transparent;
@@ -467,7 +472,8 @@ html.sa .card h3 a:hover { color: var(--sa-accent); text-decoration: underline; 
   .proof li:nth-child(n + 3) { border-top: 1px solid var(--sa-line); }
   .section { grid-template-columns: 1fr; gap: 20px; }
   .cards { grid-template-columns: 1fr; }
-  .paper.has-thumb { grid-template-columns: 108px minmax(0, 1fr); gap: 14px; }
+  .paper.has-thumb { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .thumb { max-width: 440px; }
   .thumb.tile { font-size: 0.68rem; }
   .sa-footer .sa-wrap a { margin-left: 0; margin-right: 18px; }
 }
