@@ -3,6 +3,8 @@
 Mechanics only: boxes, arrows, small grids. All colours come from the site CSS variables,
 so the diagrams follow light and dark mode.
 """
+import math
+import random
 import re
 
 W = 880
@@ -252,6 +254,196 @@ def dfrtsd():
                "Then the sign is located and classified.", p)
 
 
+# ---------------------------------------------------------------- Linearizing effect of averaging
+def bar(ch):
+    # a letter with a bar on top (the averaged signal)
+    return ch + "̄"
+
+
+def bistable_step(x):
+    # the bistable map used in both papers: x(t+1) = 10 x / (1 + x^2) + w,  w ~ N(0, 1)
+    return 10 * x / (1 + x * x) + random.gauss(0, 1)
+
+
+def population_pairs(n, dots, burn=40):
+    """One dot = one population of n independent copies: (average now, average one step later)."""
+    out = []
+    for _ in range(dots):
+        now = 0.0
+        nxt = 0.0
+        for _ in range(n):
+            x = random.gauss(0, 3)
+            for _ in range(burn):
+                x = bistable_step(x)
+            now += x
+            nxt += bistable_step(x)
+        out.append((now / math.sqrt(n), nxt / math.sqrt(n)))
+    return out
+
+
+def scatter(x, y, w, h, pairs, key=False):
+    """A small scatter plot in its own frame. Returns the SVG and the map from data to pixels."""
+    lim = 1.08 * max(max(abs(a), abs(b)) for (a, b) in pairs)
+    pad = 8
+
+    def px(a):
+        return round(x + pad + (a + lim) / (2 * lim) * (w - 2 * pad), 1)
+
+    def py(b):
+        return round(y + h - pad - (b + lim) / (2 * lim) * (h - 2 * pad), 1)
+
+    frame = "dg-plot dg-plot-key" if key else "dg-plot"
+    dot = "dg-dot dg-dot-key dg-pt" if key else "dg-dot dg-pt"
+    out = [f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" class="{frame}"/>',
+           f'<line x1="{x + 4}" y1="{py(0)}" x2="{x + w - 4}" y2="{py(0)}" class="dg-axis"/>',
+           f'<line x1="{px(0)}" y1="{y + 4}" x2="{px(0)}" y2="{y + h - 4}" class="dg-axis"/>']
+    for (a, b) in pairs:
+        out.append(f'<circle cx="{px(a)}" cy="{py(b)}" r="1.7" class="{dot}"/>')
+    return "\n".join(out), px, py, lim
+
+
+def fit_line(pairs):
+    # least-squares line through the dots
+    n = len(pairs)
+    mx = sum(a for (a, b) in pairs) / n
+    my = sum(b for (a, b) in pairs) / n
+    sxx = sum((a - mx) ** 2 for (a, b) in pairs)
+    sxy = sum((a - mx) * (b - my) for (a, b) in pairs)
+    slope = sxy / sxx
+    return slope, my - slope * mx
+
+
+def spatial():
+    random.seed(7)                      # same dots on every build
+    xb = bar("x")
+    wb = bar("w")
+    p = []
+    y, h = 44, 62
+    p.append(f'<rect x="26" y="{y - 10}" width="184" height="{h}" rx="8" class="dg-box dg-stack"/>')
+    p.append(f'<rect x="21" y="{y - 5}" width="184" height="{h}" rx="8" class="dg-box dg-stack"/>')
+    p.append(box(16, y, 184, h, "N nonlinear subsystems",
+                 [sub("x", "i") + "(t+1) = f(" + sub("x", "i") + "(t), " + sub("w", "i") + "(t))",
+                  "independent, same f"], raw=True))
+    p.append(arrow(214, y + 31, 236, y + 31))
+    p.append(box(240, y, 178, h, "Spatial average",
+                 [xb + "(t) = (1/√N) · Σ " + sub("x", "i") + "(t)", "mean removed first"], raw=True))
+    p.append(arrow(422, y + 31, 444, y + 31, "key"))
+    p.append(box(448, y, 196, h, "Central limit theorem",
+                 [xb + "(t), " + xb + "(t+1), " + wb + "(t) become", "jointly Gaussian as N → ∞"],
+                 "dg-key", "dg-t dg-kt"))
+    p.append(arrow(648, y + 31, 670, y + 31, "key"))
+    p.append(box(674, y, 190, h, "Linear dynamics",
+                 ["E[" + xb + "(t+1) | " + xb + "(t), " + wb + "(t)]",
+                  "→ A(t) " + xb + "(t) + B(t) " + wb + "(t)"], "dg-key", "dg-t dg-kt"))
+    p.append(text(864, y + h + 16, "time-varying at first, time-invariant in steady state", "dg-m", anchor="end"))
+
+    # bottom row: the effect in a simulation
+    py0, ph, pw = 158, 112, 150
+    p.append(text(16, py0 + 12, "The effect, simulated", "dg-t", anchor="start"))
+    p.append(text(16, py0 + 31, "Each subsystem is the bistable map", "dg-s", anchor="start"))
+    p.append(text(16, py0 + 46, "x(t+1) = 10 x(t) / (1 + x(t)²) + w(t).", "dg-s", anchor="start"))
+    p.append(text(16, py0 + 68, "One dot = one population.", "dg-m", anchor="start"))
+    p.append(text(16, py0 + 82, "Across: its average now, " + xb + "(t).", "dg-m", anchor="start"))
+    p.append(text(16, py0 + 96, "Up: its average one step later, " + xb + "(t+1).", "dg-m", anchor="start"))
+    xs = [270, 474, 678]
+    sizes = [1, 10, 100]
+    for i in range(3):
+        pairs = population_pairs(sizes[i], 220)
+        key = sizes[i] == 100
+        (plot, px, py, lim) = scatter(xs[i], py0, pw, ph, pairs, key)
+        p.append(plot)
+        cls = "dg-t dg-kt" if key else "dg-t"
+        p.append(text(xs[i] + pw / 2, py0 - 8, "N = " + str(sizes[i]), cls))
+        if key:
+            (slope, icpt) = fit_line(pairs)
+            a = 0.92 * lim
+            p.append(f'<line x1="{px(-a)}" y1="{py(-a * slope + icpt)}" x2="{px(a)}" y2="{py(a * slope + icpt)}" class="dg-fit"/>')
+        if i < 2:
+            p.append(arrow(xs[i] + pw + 12, py0 + ph / 2, xs[i + 1] - 12, py0 + ph / 2))
+    p.append(text(xs[0] + pw / 2, py0 + ph + 16, "two tilted clouds: nonlinear", "dg-m"))
+    p.append(text(xs[1] + pw / 2, py0 + ph + 16, "the clouds merge", "dg-m"))
+    p.append(text(xs[2] + pw / 2, py0 + ph + 16, "one straight line fits: linear", "dg-m dg-kt"))
+    return svg(292, "Linearizing effect of spatial averaging",
+               "N independent nonlinear subsystems are averaged. By the central limit theorem the average now and "
+               "the average one step later become jointly Gaussian, so the average follows linear dynamics. "
+               "A simulation shows two tilted clouds for one subsystem and one straight cloud for 100.", p)
+
+
+def temporal():
+    random.seed(15)                     # same trajectory on every build
+    xb = bar("x")
+    wb = bar("w")
+    p = []
+    y, h = 34, 62
+    p.append(box(16, y, 168, h, "One nonlinear system",
+                 ["x(t+1) = f(x(t), w(t))", "noise w, bounded variance"]))
+    p.append(arrow(188, y + 31, 206, y + 31))
+    p.append(box(210, y, 206, h, "Temporal average",
+                 [xb + "(t) = (1/√T) · Σ x(τ),  τ = t … t+T−1", "a low-pass filter of width T"]))
+    p.append(arrow(420, y + 31, 438, y + 31, "key"))
+    p.append(box(442, y, 208, h, "New central limit theorem",
+                 ["for exponentially ρ-mixing", "sequences, stationary or not"], "dg-key", "dg-t dg-kt"))
+    p.append(arrow(654, y + 31, 672, y + 31, "key"))
+    p.append(box(676, y, 188, h, "Linear, time-invariant",
+                 ["E[" + xb + "(t+1) | " + xb + "(t), " + wb + "(t)]",
+                  "→ A " + xb + "(t) + B " + wb + "(t)  as T → ∞"], "dg-key", "dg-t dg-kt"))
+
+    # left plot: one trajectory of the bistable map, with the averaging window
+    (ax, ay, aw, ah) = (16, 150, 430, 104)
+    steps = 240
+    x = 3.0
+    tr = []
+    for _ in range(steps):
+        x = bistable_step(x)
+        tr.append(x)
+    lim = 1.1 * max(abs(v) for v in tr)
+
+    def tx(i):
+        return round(ax + 8 + i / (steps - 1) * (aw - 16), 1)
+
+    def ty(v):
+        return round(ay + ah / 2 - v / lim * (ah / 2 - 8), 1)
+
+    (w0, w1) = (96, 156)                # the window: T = 60 steps
+    p.append(text(ax, ay - 10, "THE SIGNAL · ONE RUN OF THE BISTABLE MAP", "dg-cap", anchor="start"))
+    p.append(f'<rect x="{ax}" y="{ay}" width="{aw}" height="{ah}" rx="6" class="dg-plot"/>')
+    p.append(f'<rect x="{tx(w0)}" y="{ay + 3}" width="{round(tx(w1) - tx(w0), 1)}" height="{ah - 6}" rx="3" class="dg-win"/>')
+    p.append(f'<line x1="{ax + 4}" y1="{ty(0)}" x2="{ax + aw - 4}" y2="{ty(0)}" class="dg-axis"/>')
+    pts = " ".join(f"{tx(i)},{ty(tr[i])}" for i in range(steps))
+    p.append(f'<polyline points="{pts}" class="dg-trace"/>')
+    mid = round((tx(w0) + tx(w1)) / 2, 1)
+    p.append(text(mid, ay + 15, "window of T steps", "dg-m dg-kt"))
+    p.append(arrow(round(tx(w1) + 6, 1), ay + ah - 12, round(tx(w1) + 40, 1), ay + ah - 12, "key"))
+    p.append(text(ax + aw - 8, ay + ah + 15, "time t", "dg-m", anchor="end"))
+    p.append(text(ax, ay + ah + 15, "The window slides. A wider window gives more linear dynamics.", "dg-m", anchor="start"))
+
+    # right plot: the assumption, as a sketch
+    (bx, by, bw, bh) = (500, 150, 222, 104)
+    p.append(text(bx, by - 10, "THE ASSUMPTION · EXPONENTIAL ρ-MIXING (SKETCH)", "dg-cap", anchor="start"))
+    p.append(f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" rx="6" class="dg-plot dg-plot-key"/>')
+    curve = []
+    for i in range(0, 41):
+        n = i / 40
+        v = 0.86 ** (n * 40 / 2.2)      # C·r^n, only the shape matters
+        curve.append(f"{round(bx + 12 + n * (bw - 24), 1)},{round(by + bh - 10 - v * (bh - 22), 1)}")
+    p.append(f'<polyline points="{" ".join(curve)}" class="dg-fit"/>')
+    p.append(f'<line x1="{bx + 8}" y1="{by + bh - 10}" x2="{bx + bw - 8}" y2="{by + bh - 10}" class="dg-axis"/>')
+    p.append(text(bx + 70, by + 30, "ρ(n) ≤ C · rⁿ", "dg-t dg-kt", anchor="start"))
+    p.append(text(bx + bw - 8, by + bh + 15, "n = steps apart", "dg-m", anchor="end"))
+    p.append(text(736, by + 20, "Samples that are", "dg-s", anchor="start"))
+    p.append(text(736, by + 35, "far apart in time", "dg-s", anchor="start"))
+    p.append(text(736, by + 50, "are almost", "dg-s", anchor="start"))
+    p.append(text(736, by + 65, "independent.", "dg-s", anchor="start"))
+    p.append(text(736, by + 87, "Then the sum over", "dg-m", anchor="start"))
+    p.append(text(736, by + 101, "a window behaves", "dg-m", anchor="start"))
+    p.append(text(736, by + 115, "like an i.i.d. sum.", "dg-m", anchor="start"))
+    return svg(282, "Linearizing effect of temporal averaging",
+               "One nonlinear system is averaged over a sliding window of T steps, which is a low-pass filter. "
+               "If the dependence between samples decays exponentially with their distance in time, a new central "
+               "limit theorem applies, and the averaged signal follows linear time-invariant dynamics as T grows.", p)
+
+
+
 # ================================================================ PROJECTS PAGE
 def chain(items, y, h, gap=26, x0=None):
     """A left-to-right row of boxes with arrows. items = (width, title, lines, is_key)."""
@@ -366,6 +558,12 @@ DIAGRAMS = {
                    "the pseudo labels of a second model, with a spectral norm penalty."),
     "dfrtsd": (dfrtsd, "A classifier names the weather problem. The matching Enhance-Net cleans the image. "
                        "Then the sign is located and classified."),
+    "temporal": (temporal, "A low-pass filter is an average over time. If samples far apart in time are almost "
+                           "independent, a new central limit theorem makes the averaged signal follow linear, "
+                           "time-invariant dynamics."),
+    "spatial": (spatial, "Average N independent nonlinear subsystems. The central limit theorem makes the average "
+                         "Gaussian. For jointly Gaussian signals, the best prediction of the next value is "
+                         "linear. The dots come from a new run of the bistable map from the paper."),
     "ebay25": (ebay25, "The metric punishes a wrong tag much more than a missed tag. So three steps remove false "
                        "positives: label cleaning, a threshold per class, and votes."),
     "ebay24": (ebay24, "An LLM cleans the listing text. Two LLMs are fine-tuned with LoRA on k folds. "
@@ -378,7 +576,7 @@ DIAGRAMS = {
 
 # which diagrams go on which page
 PAGES = {
-    "publications/index.html": ["inspire", "uap", "mixa", "dcvit", "ssda", "dfrtsd"],
+    "publications/index.html": ["inspire", "uap", "mixa", "dcvit", "ssda", "temporal", "spatial", "dfrtsd"],
     "projects/index.html": ["ebay25", "ebay24", "ebay23", "pacman"],
 }
 

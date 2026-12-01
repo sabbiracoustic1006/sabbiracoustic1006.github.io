@@ -398,6 +398,13 @@ html.sa .method-img-narrow img { max-width: min(100%, 560px); }
 .dg-anchor { fill: var(--sa-accent-soft); stroke: var(--sa-accent); stroke-width: 1.2; stroke-dasharray: 3 3; }
 .dg-dot { fill: var(--sa-ink2); }
 .dg-dot-key { fill: var(--sa-accent-strong); }
+.dg-plot { fill: var(--sa-bg); stroke: var(--sa-line); stroke-width: 1.1; }
+.dg-plot-key { stroke: var(--sa-accent); }
+.dg-axis { stroke: var(--sa-line); stroke-width: 1; }
+.dg-pt { opacity: 0.75; }
+.dg-trace { fill: none; stroke: var(--sa-ink2); stroke-width: 1.1; stroke-linejoin: round; }
+.dg-fit { fill: none; stroke: var(--sa-accent); stroke-width: 2; stroke-linecap: round; }
+.dg-win { fill: var(--sa-accent-soft); stroke: var(--sa-accent); stroke-width: 1; stroke-dasharray: 4 3; }
 
 .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 .card {
