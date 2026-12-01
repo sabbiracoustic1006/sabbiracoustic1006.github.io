@@ -358,15 +358,35 @@ def spatial():
             (slope, icpt) = fit_line(pairs)
             a = 0.92 * lim
             p.append(f'<line x1="{px(-a)}" y1="{py(-a * slope + icpt)}" x2="{px(a)}" y2="{py(a * slope + icpt)}" class="dg-fit"/>')
+        if sizes[i] == 1:
+            # the map of one subsystem, 10x / (1 + x^2): the dots follow this curve
+            curve = []
+            for j in range(-46, 47):
+                v = j / 46 * 0.94 * lim
+                curve.append(f"{px(v)},{py(10 * v / (1 + v * v))}")
+            p.append(f'<polyline points="{" ".join(curve)}" class="dg-curve"/>')
         if i < 2:
             p.append(arrow(xs[i] + pw + 12, py0 + ph / 2, xs[i + 1] - 12, py0 + ph / 2))
-    p.append(text(xs[0] + pw / 2, py0 + ph + 16, "two tilted clouds: nonlinear", "dg-m"))
+    p.append(text(xs[0] + pw / 2, py0 + ph + 16, "the dots follow the curve f: nonlinear", "dg-m"))
     p.append(text(xs[1] + pw / 2, py0 + ph + 16, "the clouds merge", "dg-m"))
     p.append(text(xs[2] + pw / 2, py0 + ph + 16, "one straight line fits: linear", "dg-m dg-kt"))
     return svg(292, "Linearizing effect of spatial averaging",
                "N independent nonlinear subsystems are averaged. By the central limit theorem the average now and "
                "the average one step later become jointly Gaussian, so the average follows linear dynamics. "
-               "A simulation shows two tilted clouds for one subsystem and one straight cloud for 100.", p)
+               "A simulation shows a curved cloud for one subsystem and one straight cloud for 100.", p)
+
+
+# Data for the temporal figure: a new run of the bistable map S1 from the paper (10^6 independent runs).
+# RHO[name][k] = |correlation| between g(x(t)) and g(x(t + 6k)), for three choices of g.
+RHO = {
+    "x": [1, 0.7748, 0.6936, 0.628, 0.5704, 0.5155, 0.4675, 0.4224, 0.3835, 0.3476, 0.3144, 0.2847, 0.258, 0.2335, 0.2109, 0.1909, 0.1722, 0.1565, 0.1422, 0.1293, 0.1172, 0.1065, 0.09548, 0.08655, 0.07847, 0.07106, 0.0648, 0.05911, 0.05219, 0.04848, 0.04366, 0.04035, 0.03584, 0.03278, 0.02959, 0.02644, 0.02411, 0.02155, 0.02, 0.01825, 0.01592, 0.0149, 0.013, 0.01263, 0.01113, 0.0103, 0.008683, 0.007726, 0.007381, 0.006865, 0.006335],
+    "sign": [1, 0.9034, 0.8184, 0.7413, 0.6728, 0.609, 0.5519, 0.4997, 0.4533, 0.4109, 0.3718, 0.3362, 0.3052, 0.2769, 0.25, 0.2265, 0.2051, 0.1865, 0.17, 0.1543, 0.1395, 0.1268, 0.1142, 0.1031, 0.09346, 0.08422, 0.07648, 0.07063, 0.06333, 0.05829, 0.05237, 0.04785, 0.0424, 0.03848, 0.03509, 0.03207, 0.02895, 0.02583, 0.02388, 0.02165, 0.01921, 0.018, 0.01703, 0.01535, 0.01388, 0.012, 0.01046, 0.009712, 0.009244, 0.008338, 0.008256],
+    "cube": [1, 0.4052, 0.345, 0.3119, 0.2828, 0.2559, 0.2324, 0.2085, 0.1904, 0.1727, 0.1554, 0.1415, 0.1279, 0.1154, 0.1038, 0.09451, 0.08384, 0.07701, 0.06953, 0.06307, 0.05755, 0.05221, 0.0466, 0.04204, 0.03775, 0.03555, 0.03175, 0.02963, 0.02512, 0.02363, 0.02031, 0.02038, 0.01753, 0.0164, 0.01523, 0.0131, 0.01264, 0.01045, 0.01046, 0.009189, 0.008184, 0.006697, 0.006397, 0.006592, 0.005405, 0.005092, 0.00299, 0.003359, 0.004182, 0.002611, 0.00206],
+}
+# Histograms (24 bins, 20000 runs each): the raw value x(t), and the time average over T = 5000 steps
+# in units of its standard deviation (range -3.6 to 3.6).
+HIST_RAW = [3, 14, 83, 263, 609, 1149, 1594, 1892, 1803, 1427, 762, 368, 314, 732, 1382, 1835, 1888, 1656, 1139, 693, 292, 88, 12, 1]
+HIST_AVG = [5, 20, 36, 84, 204, 386, 651, 962, 1368, 1760, 2093, 2392, 2395, 2142, 1797, 1409, 960, 629, 376, 184, 82, 38, 21, 3]
 
 
 def temporal():
@@ -388,8 +408,11 @@ def temporal():
                  ["E[" + xb + "(t+1) | " + xb + "(t), " + wb + "(t)]",
                   "→ A " + xb + "(t) + B " + wb + "(t)  as T → ∞"], "dg-key", "dg-t dg-kt"))
 
-    # left plot: one trajectory of the bistable map, with the averaging window
-    (ax, ay, aw, ah) = (16, 150, 430, 104)
+    # second row: three plots from a new run of the bistable map
+    (ay, ah) = (152, 110)
+
+    # plot 1: one trajectory, with the averaging window
+    (ax, aw) = (16, 292)
     steps = 240
     x = 3.0
     tr = []
@@ -404,43 +427,85 @@ def temporal():
     def ty(v):
         return round(ay + ah / 2 - v / lim * (ah / 2 - 8), 1)
 
-    (w0, w1) = (96, 156)                # the window: T = 60 steps
-    p.append(text(ax, ay - 10, "THE SIGNAL · ONE RUN OF THE BISTABLE MAP", "dg-cap", anchor="start"))
+    (w0, w1) = (92, 162)                # the window: T = 70 steps
+    p.append(text(ax, ay - 10, "1 · THE SIGNAL (BISTABLE MAP)", "dg-cap", anchor="start"))
     p.append(f'<rect x="{ax}" y="{ay}" width="{aw}" height="{ah}" rx="6" class="dg-plot"/>')
     p.append(f'<rect x="{tx(w0)}" y="{ay + 3}" width="{round(tx(w1) - tx(w0), 1)}" height="{ah - 6}" rx="3" class="dg-win"/>')
     p.append(f'<line x1="{ax + 4}" y1="{ty(0)}" x2="{ax + aw - 4}" y2="{ty(0)}" class="dg-axis"/>')
     pts = " ".join(f"{tx(i)},{ty(tr[i])}" for i in range(steps))
     p.append(f'<polyline points="{pts}" class="dg-trace"/>')
     mid = round((tx(w0) + tx(w1)) / 2, 1)
-    p.append(text(mid, ay + 15, "window of T steps", "dg-m dg-kt"))
+    p.append(text(mid, ay + ah - 9, "window, T steps", "dg-m dg-kt"))
     p.append(arrow(round(tx(w1) + 6, 1), ay + ah - 12, round(tx(w1) + 40, 1), ay + ah - 12, "key"))
-    p.append(text(ax + aw - 8, ay + ah + 15, "time t", "dg-m", anchor="end"))
-    p.append(text(ax, ay + ah + 15, "The window slides. A wider window gives more linear dynamics.", "dg-m", anchor="start"))
+    p.append(text(ax, ay + ah + 16, "Average inside the window. Slide the window.", "dg-m", anchor="start"))
 
-    # right plot: the assumption, as a sketch
-    (bx, by, bw, bh) = (500, 150, 222, 104)
-    p.append(text(bx, by - 10, "THE ASSUMPTION · EXPONENTIAL ρ-MIXING (SKETCH)", "dg-cap", anchor="start"))
-    p.append(f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" rx="6" class="dg-plot dg-plot-key"/>')
-    curve = []
-    for i in range(0, 41):
-        n = i / 40
-        v = 0.86 ** (n * 40 / 2.2)      # C·r^n, only the shape matters
-        curve.append(f"{round(bx + 12 + n * (bw - 24), 1)},{round(by + bh - 10 - v * (bh - 22), 1)}")
-    p.append(f'<polyline points="{" ".join(curve)}" class="dg-fit"/>')
-    p.append(f'<line x1="{bx + 8}" y1="{by + bh - 10}" x2="{bx + bw - 8}" y2="{by + bh - 10}" class="dg-axis"/>')
-    p.append(text(bx + 70, by + 30, "ρ(n) ≤ C · rⁿ", "dg-t dg-kt", anchor="start"))
-    p.append(text(bx + bw - 8, by + bh + 15, "n = steps apart", "dg-m", anchor="end"))
-    p.append(text(736, by + 20, "Samples that are", "dg-s", anchor="start"))
-    p.append(text(736, by + 35, "far apart in time", "dg-s", anchor="start"))
-    p.append(text(736, by + 50, "are almost", "dg-s", anchor="start"))
-    p.append(text(736, by + 65, "independent.", "dg-s", anchor="start"))
-    p.append(text(736, by + 87, "Then the sum over", "dg-m", anchor="start"))
-    p.append(text(736, by + 101, "a window behaves", "dg-m", anchor="start"))
-    p.append(text(736, by + 115, "like an i.i.d. sum.", "dg-m", anchor="start"))
-    return svg(282, "Linearizing effect of temporal averaging",
+    # plot 2: the assumption, measured. Log scale from 1 down to about 0.003.
+    (bx, bw) = (332, 258)
+    lags = 41                           # n = 0, 6, ... 240
+    decades = 2.5
+
+    def rx(k):
+        return round(bx + 36 + k / (lags - 1) * (bw - 48), 1)
+
+    def ry(v):
+        v = max(v, 10 ** (-decades))
+        return round(ay + 12 - math.log10(v) / decades * (ah - 24), 1)
+
+    p.append(text(bx, ay - 10, "2 · DEPENDENCE FADES (LOG SCALE)", "dg-cap", anchor="start"))
+    p.append(f'<rect x="{bx}" y="{ay}" width="{bw}" height="{ah}" rx="6" class="dg-plot dg-plot-key"/>')
+    ticks = ["1", "0.1", "0.01"]
+    for j in range(3):
+        gy = ry(10 ** (-j))
+        p.append(f'<line x1="{bx + 34}" y1="{gy}" x2="{bx + bw - 8}" y2="{gy}" class="dg-axis"/>')
+        p.append(text(bx + 29, gy + 3.5, ticks[j], "dg-m", anchor="end"))
+    for name in ("sign", "cube", "x"):
+        cls = "dg-fit" if name == "x" else "dg-trace"
+        pts = " ".join(f"{rx(k)},{ry(RHO[name][k])}" for k in range(lags))
+        p.append(f'<polyline points="{pts}" class="{cls}"/>')
+    p.append(text(bx + bw - 12, ay + 24, "ρ(n) ≤ C · rⁿ", "dg-t dg-kt", anchor="end"))
+    p.append(text(bx, ay + ah + 16, "straight line = exponential", "dg-m", anchor="start"))
+    p.append(text(bx + bw, ay + ah + 16, "n steps apart →", "dg-m", anchor="end"))
+
+    # plot 3: the result. The raw value has two humps. The time average has one bell.
+    cw = 118
+    cxs = [614, 746]
+    sets = [(HIST_RAW, "T = 1", False), (HIST_AVG, "T = 5000", True)]
+    p.append(text(cxs[0], ay - 10, "3 · THE AVERAGE TURNS GAUSSIAN", "dg-cap", anchor="start"))
+    for i in range(2):
+        (counts, label, key) = sets[i]
+        cx = cxs[i]
+        frame = "dg-plot dg-plot-key" if key else "dg-plot"
+        p.append(f'<rect x="{cx}" y="{ay}" width="{cw}" height="{ah}" rx="6" class="{frame}"/>')
+        bins = len(counts)
+        top = max(counts)
+        base = ay + ah - 9
+        full = ah - 40                  # height of the tallest bar
+        step = (cw - 16) / bins
+        cls = "dg-hist dg-hist-key" if key else "dg-hist"
+        for j in range(bins):
+            hh = round(counts[j] / top * full, 1)
+            if hh >= 0.6:
+                p.append(f'<rect x="{round(cx + 8 + j * step + 0.4, 1)}" y="{round(base - hh, 1)}" '
+                         f'width="{round(step - 0.8, 1)}" height="{hh}" class="{cls}"/>')
+        if key:
+            # the Gaussian curve with the same area (bars cover -3.6 to 3.6 standard deviations)
+            area = sum(counts) * 7.2 / bins
+            curve = []
+            for j in range(0, 61):
+                z = -3.6 + j / 60 * 7.2
+                dens = area * math.exp(-z * z / 2) / math.sqrt(2 * math.pi)
+                curve.append(f"{round(cx + 8 + j / 60 * (cw - 16), 1)},{round(base - dens / top * full, 1)}")
+            p.append(f'<polyline points="{" ".join(curve)}" class="dg-fit"/>')
+        p.append(f'<line x1="{cx + 6}" y1="{base}" x2="{cx + cw - 6}" y2="{base}" class="dg-axis"/>')
+        p.append(text(cx + 9, ay + 17, label, "dg-t dg-kt" if key else "dg-t", anchor="start"))
+    p.append(text(cxs[0] + cw / 2, ay + ah + 16, "two humps", "dg-m"))
+    p.append(text(cxs[1] + cw, ay + ah + 16, "one bell: Gaussian", "dg-m dg-kt", anchor="end"))
+    return svg(292, "Linearizing effect of temporal averaging",
                "One nonlinear system is averaged over a sliding window of T steps, which is a low-pass filter. "
                "If the dependence between samples decays exponentially with their distance in time, a new central "
-               "limit theorem applies, and the averaged signal follows linear time-invariant dynamics as T grows.", p)
+               "limit theorem applies, and the averaged signal follows linear time-invariant dynamics as T grows. "
+               "Three plots from a simulation show the signal, the exponential decay of the dependence, and the "
+               "histogram that changes from two humps to one Gaussian bell.", p)
 
 
 
@@ -560,7 +625,8 @@ DIAGRAMS = {
                        "Then the sign is located and classified."),
     "temporal": (temporal, "A low-pass filter is an average over time. If samples far apart in time are almost "
                            "independent, a new central limit theorem makes the averaged signal follow linear, "
-                           "time-invariant dynamics."),
+                           "time-invariant dynamics. The three plots come from a new run of the bistable map "
+                           "from the paper."),
     "spatial": (spatial, "Average N independent nonlinear subsystems. The central limit theorem makes the average "
                          "Gaussian. For jointly Gaussian signals, the best prediction of the next value is "
                          "linear. The dots come from a new run of the bistable map from the paper."),

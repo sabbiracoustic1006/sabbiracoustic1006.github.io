@@ -405,6 +405,9 @@ html.sa .method-img-narrow img { max-width: min(100%, 560px); }
 .dg-trace { fill: none; stroke: var(--sa-ink2); stroke-width: 1.1; stroke-linejoin: round; }
 .dg-fit { fill: none; stroke: var(--sa-accent); stroke-width: 2; stroke-linecap: round; }
 .dg-win { fill: var(--sa-accent-soft); stroke: var(--sa-accent); stroke-width: 1; stroke-dasharray: 4 3; }
+.dg-curve { fill: none; stroke: var(--sa-ink); stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+.dg-hist { fill: var(--sa-muted); opacity: 0.7; }
+.dg-hist-key { fill: var(--sa-accent); opacity: 0.55; }
 
 .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 .card {
