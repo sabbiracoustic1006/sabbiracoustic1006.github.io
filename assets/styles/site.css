@@ -331,7 +331,7 @@ html.sa .paper h3 a:hover { color: var(--sa-accent); text-decoration: underline;
 .plinks { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 9px 0 0; font-size: 0.9rem; }
 
 /* Papers with a small figure (Publications page) */
-.paper.has-thumb { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 24px; align-items: start; }
+.paper.has-thumb { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 24px; align-items: start; }
 .thumb {
   display: grid;
   place-items: center;
@@ -467,7 +467,7 @@ html.sa .card h3 a:hover { color: var(--sa-accent); text-decoration: underline; 
   .proof li:nth-child(n + 3) { border-top: 1px solid var(--sa-line); }
   .section { grid-template-columns: 1fr; gap: 20px; }
   .cards { grid-template-columns: 1fr; }
-  .paper.has-thumb { grid-template-columns: 84px minmax(0, 1fr); gap: 16px; }
+  .paper.has-thumb { grid-template-columns: 108px minmax(0, 1fr); gap: 14px; }
   .thumb.tile { font-size: 0.68rem; }
   .sa-footer .sa-wrap a { margin-left: 0; margin-right: 18px; }
 }
