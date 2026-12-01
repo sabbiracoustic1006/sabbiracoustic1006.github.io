@@ -4,10 +4,10 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>LLM methods with my own CUDA kernels | Sabbir Ahmed</title>
-    <meta name="description" content="Quantization, LoRA, QLoRA and DPO on a 3B language model, each with a hand-written CUDA kernel, tested on one Colab GPU.">
+    <meta name="description" content="Quantization, LoRA, QLoRA, DPO and GRPO on a 3B language model, each with a hand-written CUDA kernel, tested on one Colab GPU.">
     <link rel="canonical" href="https://sabbiracoustic1006.github.io/blogs/llm-in-cuda.html">
     <meta property="og:title" content="LLM methods with my own CUDA kernels">
-    <meta property="og:description" content="Quantization, LoRA, QLoRA and DPO on a 3B model, each with a hand-written CUDA kernel.">
+    <meta property="og:description" content="Quantization, LoRA, QLoRA, DPO and GRPO on a 3B model, each with a hand-written CUDA kernel.">
     <meta property="og:image" content="https://sabbiracoustic1006.github.io/assets/img_misc/share-card.png">
     <meta name="twitter:card" content="summary_large_image">
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -34,12 +34,12 @@
     <div class="page-head">
         <p class="eyebrow">Writing · December 2026</p>
         <h1>LLM methods with my own CUDA kernels</h1>
-        <p>I rebuilt the core of four LLM methods as small CUDA kernels and tested each one on a 3-billion-parameter model.
+        <p>I rebuilt the core of five LLM methods as small CUDA kernels and tested each one on a 3-billion-parameter model.
         This is a learning project: short code, real runs, honest numbers.</p>
         <p class="post-links"><a href="https://github.com/sabbiracoustic1006/llm-cuda-lab" target="_blank" rel="noopener">Code on GitHub &nearr;</a></p>
     </div>
     <article class="page-body post">
-        <nav class="post-toc" aria-label="Sections"><a href="#setup">Setup</a><a href="#quantization">1. Quantization</a><a href="#lora">2. LoRA</a><a href="#qlora">3. QLoRA</a><a href="#dpo">4. DPO</a><a href="#speed">Speed</a></nav>
+        <nav class="post-toc" aria-label="Sections"><a href="#setup">Setup</a><a href="#quantization">1. Quantization</a><a href="#lora">2. LoRA</a><a href="#qlora">3. QLoRA</a><a href="#dpo">4. DPO</a><a href="#grpo">5. GRPO for code</a><a href="#speed">Speed</a></nav>
         
 <section id="setup">
 <h2>The setup</h2>
@@ -294,6 +294,122 @@ continuations for each of 1,500 IMDb review openings. A sentiment classifier pic
 <circle cx="664.0" cy="35.4" r="3.2" class="ch-dot ch-key"/>
 </svg></div><figcaption>Share of test continuations that the classifier calls positive.</figcaption></figure>
 <div class="post-table-scroll"><table class="post-table"><thead><tr><th>Before DPO</th><th>After DPO</th></tr></thead><tbody><tr><td>This movie was awesome. It's a documentary about how surfing is a way of life, and it shows the different types of surfers and their different ways of living. I really enjoyed it because it showed me that there are so many different types of people who &hellip;</td><td>This movie was awesome. It's a documentary about how surfing has evolved over the years, but it's also a great story of friendship and adventure. The cinematography is amazing and the music is perfect. I loved it! Highly recommend. &hellip;</td></tr><tr><td>When the Italians and Miles O'keeffe work together nothing can go wrong. The Italian is a master of the art of cooking, while Miles is a master of the art of making people laugh. Together they create a show that is a feast for the eyes and &hellip;</td><td>When the Italians and Miles O'keeffe work together nothing can go wrong. This is a great film, with a great story, great performances and a wonderful score. It's a bit of a romantic comedy but it has heart and depth. I loved it. &hellip;</td></tr></tbody></table></div>
+</section>
+<section id="grpo">
+<h2>5. GRPO: train a coding model with rewards from a sandbox</h2>
+<p><b>Idea.</b> No labels and no better model to copy. For each coding problem the model writes 8 answers.
+A sandbox runs each answer against the tests of the problem. The reward is the share of tests that pass. GRPO then compares
+each answer with the mean of its own group: better than the group means "do this more", worse means "do this less".</p>
+<p><code>A = (reward − group mean) / (group std + ε)</code> for each answer. Then for each token of the answer:
+<code>ratio = p_new / p_old</code> and <code>loss = −min(ratio · A, clip(ratio, 0.8, 1.2) · A) + β · KL(start model)</code>.
+The clip stops one lucky answer from moving the model too far in one step.</p>
+<figure class="post-code"><figcaption>kernels/grpo.cu: the clipped loss and its gradient, one thread per token</figcaption><pre><code>__global__ void grpo_loss_kernel(const float* new_lp, const float* old_lp,
+                                 const float* ref_lp, const float* mask, const float* adv,
+                                 float* grad, float* stats, i64 N, i64 T, float clip_eps,
+                                 float beta, float scale) {
+    i64 k = (i64)blockIdx.x * blockDim.x + threadIdx.x;     <span class="cm">// flat token index = i * T + t</span>
+    if (k &gt;= N * T) return;
+    if (mask[k] == 0.0f) {                                  <span class="cm">// padding: no loss, no gradient</span>
+        grad[k] = 0.0f;
+        return;
+    }
+    float A = adv[k / T];                                   <span class="cm">// one advantage per answer (row i)</span>
+
+    float ratio = expf(new_lp[k] - old_lp[k]);
+    float ratio_clipped = fminf(fmaxf(ratio, 1.0f - clip_eps), 1.0f + clip_eps);
+    float unclipped = ratio * A;
+    float clipped = ratio_clipped * A;
+
+    float loss, g, was_clipped;
+    if (unclipped &lt;= clipped) {        <span class="cm">// min() picks the unclipped term: normal policy gradient</span>
+        loss = -unclipped;
+        g = -A * ratio;
+        was_clipped = 0.0f;
+    } else {                           <span class="cm">// min() picks the clipped term: it is constant, gradient 0</span>
+        loss = -clipped;
+        g = 0.0f;
+        was_clipped = 1.0f;
+    }
+
+    float kl = 0.0f;
+    if (beta &gt; 0.0f) {                 <span class="cm">// pull towards the reference (base) model</span>
+        float d = ref_lp[k] - new_lp[k];
+        kl = expf(d) - d - 1.0f;
+        loss += beta * kl;
+        g += beta * (1.0f - expf(d));
+    }
+
+    grad[k] = scale * g;
+    atomicAdd(&amp;stats[0], scale * loss);          <span class="cm">// the loss value</span>
+    atomicAdd(&amp;stats[1], scale * kl);            <span class="cm">// mean KL per token (for the log)</span>
+    atomicAdd(&amp;stats[2], scale * was_clipped);   <span class="cm">// fraction of clipped tokens (for the log)</span>
+}</code></pre></figure>
+<p><b>Test.</b> MBPP, short Python problems with 3 tests each. The prompt shows the task and only 1 of the 3 tests, so an answer
+that hard-codes the visible test gets a reward of 1/3. Training uses 474 problems. Each step samples
+8 answers for 12 problems, and the sandbox runs each answer in its own process with
+time, memory and output limits. 80 steps train a LoRA path (rank 16) on Qwen2.5-3B. This run used a
+T4 GPU and took 1.8 hours. The score below is on 500 held-out problems, one greedy answer each.</p>
+<ul class="post-kpis"><li><b>53.4%</b><span>held-out solved, before</span></li><li><b>58.8%</b><span>held-out solved, after</span></li><li><b>46 / 19</b><span>problems fixed / broken</span></li><li><b>80</b><span>training steps</span></li></ul>
+<figure class="post-fig"><div class="post-fig-scroll"><svg viewBox="0 0 680 250" role="img" aria-label="sampled answers on training problems (mean of 10 steps) against training step">
+<line x1="52" y1="210.0" x2="664" y2="210.0" class="ch-grid"/>
+<text x="44" y="214.0" class="ch-t" text-anchor="end">0.50</text>
+<line x1="52" y1="165.0" x2="664" y2="165.0" class="ch-grid"/>
+<text x="44" y="169.0" class="ch-t" text-anchor="end">0.60</text>
+<line x1="52" y1="120.0" x2="664" y2="120.0" class="ch-grid"/>
+<text x="44" y="124.0" class="ch-t" text-anchor="end">0.70</text>
+<line x1="52" y1="75.0" x2="664" y2="75.0" class="ch-grid"/>
+<text x="44" y="79.0" class="ch-t" text-anchor="end">0.80</text>
+<line x1="52" y1="30.0" x2="664" y2="30.0" class="ch-grid"/>
+<text x="44" y="34.0" class="ch-t" text-anchor="end">0.90</text>
+<text x="52.0" y="226" class="ch-t" text-anchor="middle">0</text>
+<text x="205.0" y="226" class="ch-t" text-anchor="middle">20</text>
+<text x="358.0" y="226" class="ch-t" text-anchor="middle">40</text>
+<text x="511.0" y="226" class="ch-t" text-anchor="middle">60</text>
+<text x="664.0" y="226" class="ch-t" text-anchor="middle">80</text>
+<text x="358.0" y="244" class="ch-t" text-anchor="middle">training step</text>
+<text x="12" y="13" class="ch-t" text-anchor="start">sampled answers on training problems (mean of 10 steps)</text>
+<polyline points="128.5,140.5 136.2,150.9 143.8,149.4 151.4,157.0 159.1,151.2 166.8,152.8 174.4,164.8 182.0,164.7 189.7,175.0 197.3,166.3 205.0,155.5 212.7,144.2 220.3,139.1 227.9,136.9 235.6,143.9 243.2,142.5 250.9,133.8 258.6,130.9 266.2,125.5 273.9,123.4 281.5,125.8 289.1,122.3 296.8,124.7 304.4,120.0 312.1,114.8 319.8,118.9 327.4,122.0 335.1,116.9 342.7,126.1 350.3,126.2 358.0,125.8 365.6,132.2 373.3,136.7 380.9,137.2 388.6,140.8 396.2,134.4 403.9,132.2 411.6,147.8 419.2,131.6 426.9,124.5 434.5,123.3 442.1,118.0 449.8,117.7 457.4,127.7 465.1,127.2 472.8,121.1 480.4,125.9 488.1,108.6 495.7,108.1 503.4,104.4 511.0,104.5 518.6,104.7 526.3,98.8 534.0,85.9 541.6,90.8 549.2,95.6 556.9,94.8 564.6,99.2 572.2,97.8 579.9,115.8 587.5,113.9 595.1,111.7 602.8,118.0 610.4,111.1 618.1,99.1 625.8,100.0 633.4,95.3 641.1,91.4 648.7,93.4 656.4,80.0 664.0,76.7" class="ch-line ch-key"/>
+<text x="656" y="44" class="ch-t ch-legend ch-key" text-anchor="end">mean reward</text>
+<polyline points="128.5,173.0 136.2,186.6 143.8,184.2 151.4,193.1 159.1,186.6 166.8,188.9 174.4,201.6 182.0,198.3 189.7,208.1 197.3,199.7 205.0,184.7 212.7,171.6 220.3,163.6 227.9,159.8 235.6,166.9 243.2,165.0 250.9,154.7 258.6,153.8 266.2,149.5 273.9,146.2 281.5,146.2 289.1,146.7 296.8,149.1 304.4,143.9 312.1,136.9 319.8,140.6 327.4,145.8 335.1,140.6 342.7,151.9 350.3,150.9 358.0,150.5 365.6,151.9 373.3,158.0 380.9,159.4 388.6,164.5 396.2,162.7 403.9,161.3 411.6,177.7 419.2,161.7 426.9,154.7 434.5,152.3 442.1,148.6 449.8,148.1 457.4,156.6 465.1,157.0 472.8,145.3 480.4,148.6 488.1,127.5 495.7,124.2 503.4,125.2 511.0,126.1 518.6,123.8 526.3,120.9 534.0,106.4 541.6,108.8 549.2,116.3 556.9,114.4 564.6,121.9 572.2,121.9 579.9,138.8 587.5,139.2 595.1,140.2 602.8,143.9 610.4,140.6 618.1,128.9 625.8,129.8 633.4,127.5 641.1,123.3 648.7,126.6 656.4,114.4 664.0,112.5" class="ch-line ch-ink"/>
+<text x="656" y="60" class="ch-t ch-legend ch-ink" text-anchor="end">answers that pass all tests</text>
+</svg></div><figcaption>The reward during training. From step 40 the model sees the training problems a second time.</figcaption></figure>
+<figure class="post-fig"><div class="post-fig-scroll"><svg viewBox="0 0 680 250" role="img" aria-label="held-out problems solved (%) against training step">
+<line x1="52" y1="210.0" x2="664" y2="210.0" class="ch-grid"/>
+<text x="44" y="214.0" class="ch-t" text-anchor="end">50.0</text>
+<line x1="52" y1="165.0" x2="664" y2="165.0" class="ch-grid"/>
+<text x="44" y="169.0" class="ch-t" text-anchor="end">53.0</text>
+<line x1="52" y1="120.0" x2="664" y2="120.0" class="ch-grid"/>
+<text x="44" y="124.0" class="ch-t" text-anchor="end">56.0</text>
+<line x1="52" y1="75.0" x2="664" y2="75.0" class="ch-grid"/>
+<text x="44" y="79.0" class="ch-t" text-anchor="end">59.0</text>
+<line x1="52" y1="30.0" x2="664" y2="30.0" class="ch-grid"/>
+<text x="44" y="34.0" class="ch-t" text-anchor="end">62.0</text>
+<text x="52.0" y="226" class="ch-t" text-anchor="middle">0</text>
+<text x="205.0" y="226" class="ch-t" text-anchor="middle">20</text>
+<text x="358.0" y="226" class="ch-t" text-anchor="middle">40</text>
+<text x="511.0" y="226" class="ch-t" text-anchor="middle">60</text>
+<text x="664.0" y="226" class="ch-t" text-anchor="middle">80</text>
+<text x="358.0" y="244" class="ch-t" text-anchor="middle">training step</text>
+<text x="12" y="13" class="ch-t" text-anchor="start">held-out problems solved (%)</text>
+<polyline points="52.0,159.0 358.0,129.0 664.0,78.0" class="ch-line ch-key"/>
+<circle cx="52.0" cy="159.0" r="3.2" class="ch-dot ch-key"/>
+<circle cx="358.0" cy="129.0" r="3.2" class="ch-dot ch-key"/>
+<circle cx="664.0" cy="78.0" r="3.2" class="ch-dot ch-key"/>
+</svg></div><figcaption>Held-out problems: 267 of 500 solved before, 294 after.</figcaption></figure>
+<figure class="post-code"><figcaption>One held-out problem (MBPP 19: does the array contain a duplicate?), answer.py</figcaption><pre><code><span class="cm"># before training: answers "are all items unique?", the opposite question   -&gt; 0 of 3 tests</span>
+def test_duplicate(arr):
+    return len(arr) == len(set(arr))
+
+<span class="cm"># after 80 GRPO steps                                                        -&gt; 3 of 3 tests</span>
+def test_duplicate(arr):
+    return len(arr) != len(set(arr))</code></pre></figure>
+<ul class="post-points">
+<li><b>The gain is real for this run.</b> Training fixed 46 held-out problems and broke 19
+(paired test, p = 0.0011). It is one run with one seed.</li>
+<li><b>A part of the gain is benchmark habit.</b> 3 of the 46 fixes are fixed output strings that MBPP expects.
+The prompt format is my own, so this score does not compare with published MBPP scores.</li>
+<li><b>The sandbox is simple.</b> A separate process with limits and a user with no rights. It is not a container.</li>
+</ul>
 </section>
 <section id="speed">
 <h2>How fast are the simple kernels?</h2>
